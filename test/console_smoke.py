@@ -98,7 +98,8 @@ def main() -> int:
                 page.route("**/*", route)
                 page.goto(BASE + "/#token=stub", wait_until="domcontentloaded")
             t0 = time.time()
-            page.wait_for_selector(".taskitem", state="attached")
+            # The hub may be busy with a real page read; give the list up to 30 s like a user would.
+            page.wait_for_selector(".taskitem", state="attached", timeout=30_000)
             first = round((time.time() - t0) * 1000)
             page.wait_for_function("!document.querySelector('#refreshTasks').disabled")
             groups = page.locator(".sitegroup").count()
@@ -112,12 +113,14 @@ def main() -> int:
             page.wait_for_selector(".bubble", state="attached")
             if page.locator(".url-link").count():
                 a = page.locator(".url-link").first
-                assert a.get_attribute("href").startswith("http") and "noopener" in (a.get_attribute("rel") or "")
-            assert page.get_by_text("打开", exact=True).count() == 0
+                href, rel = a.get_attribute("href") or "", a.get_attribute("rel") or ""
+                assert href.startswith("http") and "noopener" in rel, f"link attachment is not a safe clickable URL: href={href!r} rel={rel!r}"
+            stray = page.get_by_text("打开", exact=True).count()
+            assert stray == 0, f"{stray} separate 打开 action(s) next to a link"
             # The other tabs must still switch.
             for tab in ("status", "config", "debug"):
                 page.click(f'nav [data-tab="{tab}"]')
-                assert page.locator(f"#tab-{tab}").is_visible()
+                assert page.locator(f"#tab-{tab}").is_visible(), f"tab {tab} did not become visible"
             print(f"console ok: {groups} groups, {items} items, first list in {first} ms, errors: {errors}")
             return 1 if errors else 0
         finally:
