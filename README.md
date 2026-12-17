@@ -17,11 +17,22 @@ Hub 里没有任何模型调用：路由、指令解析、发送、完成判定�
 
 ## 运行
 ```sh
+```sh
 npm install
+cp config.yaml.example config.yaml   # 填 web.token；飞书/钉钉凭据可走环境变量
 npm run console          # 仅本地 CLI 通道（无 Web），提示符 you>
 npm start                # 按 config.yaml 启动渠道 + Web 控制台（默认 http://127.0.0.1:3220/#token=… ）
-npm run typecheck
+npm test                 # tsc + 控制台脚本语法 + 逻辑测试 + Playwright 冒烟（pip install playwright）
 ```
+
+### 开机自启（Windows）
+```sh
+node scripts/install-startup.mjs      # 把 scripts/AgentBridge.vbs 复制到 Startup，旁边放两个小文件：
+                                      #   agent-bridge-root.txt = 本仓库路径（搬目录后重跑一次即可）
+                                      #   helium-exe.txt        = 可选，第二个浏览器；没有就不拉起
+node scripts/install-startup.mjs --uninstall
+```
+supervisor（`scripts/supervisor.mjs`）由 VBS 隐藏启动：Hub 挂了 10 s 后拉起，连续 3 次健康检查失败则重开；Edge / Helium 没开时顺带拉起。日志在 `logs/supervisor.log` 和 `logs/hub-<日期>.log`。
 
 ## Web 控制台（Node 内置，无前端依赖）
 `npm start` 后终端会打印带 token 的地址（可用 `web.token` 或环境变量 `AGENT_BRIDGE_WEB_TOKEN` 固定 token）。仅监听 127.0.0.1，API 需要 `Authorization: Bearer <token>`。

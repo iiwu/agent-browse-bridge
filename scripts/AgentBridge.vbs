@@ -7,7 +7,7 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 here = fso.GetParentFolderName(WScript.ScriptFullName)
 rootFile = fso.BuildPath(here, "agent-bridge-root.txt")
 If fso.FileExists(rootFile) Then
-  root = Trim(fso.OpenTextFile(rootFile).ReadAll)
+  root = Trim(fso.OpenTextFile(rootFile).ReadLine) ' first line only: VBScript Trim() keeps line breaks
 Else
   root = fso.GetParentFolderName(here) ' running from <checkout>\scripts
 End If
@@ -28,7 +28,7 @@ End If
 helium = ""
 helium = sh.Environment("PROCESS")("HELIUM_EXE")
 heliumFile = fso.BuildPath(here, "helium-exe.txt")
-If helium = "" And fso.FileExists(heliumFile) Then helium = Trim(fso.OpenTextFile(heliumFile).ReadAll)
+If helium = "" And fso.FileExists(heliumFile) Then helium = Trim(fso.OpenTextFile(heliumFile).ReadLine)
 If helium <> "" And fso.FileExists(helium) Then
   If wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = 'chrome.exe' AND CommandLine LIKE '%Helium%' AND NOT CommandLine LIKE '%--type=%'").Count = 0 Then
     sh.Run """" & helium & """", 1, False
