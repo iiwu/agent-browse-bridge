@@ -4,7 +4,8 @@
 // Re-run after moving the checkout. Nothing else on the machine changes; the running hub is left alone.
 //   node scripts/install-startup.mjs            install / refresh
 //   node scripts/install-startup.mjs --uninstall remove the three files
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,26 @@ if (process.argv.includes('--uninstall')) {
 }
 
 if (process.platform !== 'win32') { console.error('Windows only'); process.exit(1); }
+// The Rust supervisor: build it if cargo is available and the source is newer than the binary, then keep a copy
+// next to the VBS (which prefers it over the Node fallback).
+const rsDir = join(root, 'rs');
+const exe = join(root, 'scripts', 'agent-bridge-supervisor.exe');
+if (existsSync(rsDir) && spawnSync('cargo', ['--version'], { stdio: 'ignore' }).status === 0) {
+  const stale = !existsSync(exe) || mtimesNewer(join(rsDir, 'src'), exe);
+  if (stale) {
+    console.log('building Rust supervisor (cargo build --release)...');
+    const r = spawnSync('cargo', ['build', '--release'], { cwd: rsDir, stdio: 'inherit' });
+    if (r.status === 0) {
+      copyFileSync(join(rsDir, 'target', 'release', 'agent-bridge-supervisor.exe'), exe);
+      console.log('  -> scripts/agent-bridge-supervisor.exe');
+    } else console.log('  cargo build failed; the Node supervisor fallback will be used');
+  }
+}
+function mtimesNewer(dir, file) {
+  const limit = statSync(file).mtimeMs;
+  const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); if (e.isDirectory()) { if (walk(f)) return true; } else if (statSync(f).mtimeMs > limit) return true; } return false; };
+  return walk(dir);
+}
 mkdirSync(startup, { recursive: true });
 copyFileSync(join(root, 'scripts', 'AgentBridge.vbs'), files.vbs);
 writeFileSync(files.root, root + '\r\n');
@@ -38,6 +59,6 @@ if (helium) writeFileSync(files.helium, helium + '\r\n');
 else if (existsSync(files.helium)) rmSync(files.helium);
 
 console.log('Startup:');
-console.log('  AgentBridge.vbs        <- scripts/AgentBridge.vbs');
+console.log('  AgentBridge.vbs        <- scripts/AgentBridge.vbs' + (existsSync(join(root, 'scripts', 'agent-bridge-supervisor.exe')) ? ' (Rust supervisor)' : ' (Node supervisor fallback)'));
 console.log('  agent-bridge-root.txt  -> ' + root);
 console.log('  helium-exe.txt         -> ' + (helium || '(none: Helium not started by the script)'));

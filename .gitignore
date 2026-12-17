@@ -24,3 +24,6 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+
+# Rust supervisor binary: built from rs/ (cargo build --release), copied by scripts/install-startup.mjs
+scripts/*.exe

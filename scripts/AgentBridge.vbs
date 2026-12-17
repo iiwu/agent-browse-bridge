@@ -1,4 +1,5 @@
-' agent-bridge: start the hub supervisor hidden at logon (scripts/supervisor.mjs keeps the hub running).
+' agent-bridge: start the hub supervisor hidden at logon. Prefers scripts/agent-bridge-supervisor.exe (Rust, ~4 MB);
+' falls back to scripts/supervisor.mjs (Node) when the binary is missing. Both keep the hub running.
 ' Installed copy: %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AgentBridge.vbs
 Set sh = CreateObject("WScript.Shell")
 ' Paths come from this script's own location, so the checkout can live anywhere: the installed copy in Startup is a
@@ -12,7 +13,14 @@ Else
   root = fso.GetParentFolderName(here) ' running from <checkout>\scripts
 End If
 sh.CurrentDirectory = root
-sh.Run """C:\Program Files\nodejs\node.exe"" """ & root & "\scripts\supervisor.mjs""", 0, False
+sup = root & "\scripts\agent-bridge-supervisor.exe"
+If fso.FileExists(sup) Then
+  sh.CurrentDirectory = root
+  cmd = Chr(34) & sup & Chr(34) & " --foreground"
+  sh.Run cmd, 0, False
+Else
+  sh.Run """C:\Program Files\nodejs\node.exe"" """ & root & "\scripts\supervisor.mjs""", 0, False
+End If
 ' Edge: the hub drives hark/muse in the user's Edge through the browse extension; without Edge nothing works. Start
 ' it if it is not running (no arguments = the user's own startup setting, session restore included). Already
 ' running: msedge.exe just opens the startup page in the existing instance, so check the process list first (the
