@@ -1,0 +1,55 @@
+# agent-bridge 配置样例。复制为 config.yaml（项目目录或 ~/.config/agent-bridge/config.yaml）后按需修改。
+# 密钥不要提交到仓库；也可以用环境变量 FEISHU_APP_ID / FEISHU_APP_SECRET / DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。
+
+relay: http://127.0.0.1:19988        # OpenCode Browse relay（默认 19988）
+# relayToken: <relay-token>          # 默认读 ~/.local/share/browse/relay-token
+group: hark-muse                     # Browse 标签页分组名
+tabs:
+  hark: hark                         # Browse 命名标签（/tasks 与发送都走它）
+  muse: muse
+defaultTask:
+  site: hark                         # 新会话默认绑定：hark | muse
+  name: Main chat                    # Main chat 或某个任务名
+tracker:
+  pollMs: 3000                       # 轮询间隔
+  quietPolls: 2                      # 连续 N 次"长度不变且未在生成"判定完成
+  timeoutMs: 600000                  # 最长等待（超时先推部分回复）
+heartbeatMinutes: 10                 # relay 30 分钟无调用会自停，定时 status 保活
+web:
+  enabled: true                     # 内置控制台 http://127.0.0.1:3220/#token=…（仅本机）
+  host: 0.0.0.0                     # 127.0.0.1=仅本机；0.0.0.0=局域网可访问（需防火墙放入站 TCP 3220）
+  port: 3220
+  # 同一个端口也提供 MCP：POST http://127.0.0.1:3220/mcp（Bearer 同 token）。agent 接入：pi mcp.json 加 {"url":..., "headers":{"Authorization":"Bearer …"}}；
+  # Claude Code: claude mcp add --transport http agent-bridge http://127.0.0.1:3220/mcp --header "Authorization: Bearer …"
+  # token: <固定 token>              # 不填则每次启动随机，打印在启动日志里
+
+channels:
+  console:
+    enabled: true                    # 本地 CLI 通道（stdin REPL，npm run console）：只在交互式终端里启动，supervisor 拉起时不注册
+  feishu:
+    enabled: false
+    appId: cli_xxx
+    appSecret: xxx
+    # encryptKey / verificationToken：事件订阅页有则填
+    allow: []                        # 为空=不限制；否则只响应这些 open_id / chat_id
+  runner:                           # Runner（本地 agent 驾驶舱）mission 作为渠道：跟指定 mission 的 feed，
+    enabled: false                  # 消息里带 @agent-bridge 即为命令（Runner 不允许开头的 @mention，写 "hey @agent-bridge /tasks"）
+    missions: []                    # 要跟随的 mission id（或唯一前缀）；回复和主动通知用 runner msg post 回 feed
+    allow: []                       # handle 白名单，空 = 该 mission 里所有人
+    # cli: C:\Users\<you>\AppData\Roaming\com.wycstudios.runner\bin\runner.exe   # 默认用 Runner 安装的 sidecar
+  dingtalk:
+    enabled: false
+    clientId: dingxxx                # AppKey
+    clientSecret: xxx                # AppSecret
+    robotCode: dingxxx
+    allow: []                        # staffId / conversationId 白名单
+
+# 主动通知：空闲时每 pollMs 毫秒看一眼两个站点的当前对话，代理主动发来的回复 / 待选择 / 待审批 / 无法发送会推给控制台和绑定的 IM
+notify:
+  enabled: true
+  pollMs: 20000
+
+# 额外浏览器：扩展路线 connect: false（浏览器自己开着、已配对）；Firefox BiDi 路线才需要 connect: true + app
+# browsers:
+#   helium-this-computer:
+#     connect: false

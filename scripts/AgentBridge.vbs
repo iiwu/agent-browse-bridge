@@ -1,0 +1,36 @@
+' agent-bridge: start the hub supervisor hidden at logon (scripts/supervisor.mjs keeps the hub running).
+' Installed copy: %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AgentBridge.vbs
+Set sh = CreateObject("WScript.Shell")
+' Paths come from this script's own location, so the checkout can live anywhere: the installed copy in Startup is a
+' copy of this file placed next to a `agent-bridge-root.txt` that holds the checkout path (see README).
+Set fso = CreateObject("Scripting.FileSystemObject")
+here = fso.GetParentFolderName(WScript.ScriptFullName)
+rootFile = fso.BuildPath(here, "agent-bridge-root.txt")
+If fso.FileExists(rootFile) Then
+  root = Trim(fso.OpenTextFile(rootFile).ReadAll)
+Else
+  root = fso.GetParentFolderName(here) ' running from <checkout>\scripts
+End If
+sh.CurrentDirectory = root
+sh.Run """C:\Program Files\nodejs\node.exe"" """ & root & "\scripts\supervisor.mjs""", 0, False
+' Edge: the hub drives hark/muse in the user's Edge through the browse extension; without Edge nothing works. Start
+' it if it is not running (no arguments = the user's own startup setting, session restore included). Already
+' running: msedge.exe just opens the startup page in the existing instance, so check the process list first (the
+' browser process is the one msedge.exe without "--type=" on its command line; its parent is not 0 once started).
+Set wmi = GetObject("winmgmts:\\.\root\cimv2")
+If wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = 'msedge.exe' AND NOT CommandLine LIKE '%--type=%'").Count = 0 Then
+  sh.Run """C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe""", 1, False
+End If
+
+' Helium (the second browser, also through the browse extension). Optional: set HELIUM_EXE to its chrome.exe, or put the
+' path in `helium-exe.txt` next to this script; skipped when neither is present or it is already running ("Helium" in the
+' command line tells it from a Google Chrome; WQL LIKE has no backslashes: \ is its escape).
+helium = ""
+helium = sh.Environment("PROCESS")("HELIUM_EXE")
+heliumFile = fso.BuildPath(here, "helium-exe.txt")
+If helium = "" And fso.FileExists(heliumFile) Then helium = Trim(fso.OpenTextFile(heliumFile).ReadAll)
+If helium <> "" And fso.FileExists(helium) Then
+  If wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = 'chrome.exe' AND CommandLine LIKE '%Helium%' AND NOT CommandLine LIKE '%--type=%'").Count = 0 Then
+    sh.Run """" & helium & """", 1, False
+  End If
+End If

@@ -1,0 +1,1177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>agent-bridge 控制台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<style>
+  :root {
+    --bw:640px; /* bubble max width on desktop; the header select overrides it */
+    --bg:#0e1014; --panel:#15181e; --panel2:#1b1f27; --line:#272c36; --fg:#e8eaef; --mut:#8f97a7;
+    --acc:#5aa9ff; --accfg:#06111f; --ok:#3ecf8e; --warn:#f5b454; --err:#ff6b6b; --input:#0b0d11; --me:#0064d4; --mefg:#ffffff; --them:#25303c; --logbg:#0b0d11; --sel:#1b2230; --colbg:#181819; --comp-bg:rgba(37,48,60,.76); --comp-sh:0 2px 8px rgba(0,0,0,.35), 0 2px 16px rgba(0,0,0,.25); --comp-hover:rgba(255,255,255,.08); --send:#0064d4; --sendfg:#ffffff; --cap:#8f97a7; --sh:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.22); --hover:rgba(255,255,255,.06);
+  }
+  [data-theme="light"] {
+    --bg:#f3f4f6; --panel:#ffffff; --panel2:#f3f5f8; --line:#e3e6ec; --fg:#1f2430; --mut:#6b7280;
+    --acc:#2f6fed; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#b8dbfe; --mefg:#111112; --them:#f1f2f4; --logbg:#ffffff; --sel:#e8f0fe; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#b8dbfe; --sendfg:#111112; --cap:#00040996; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+  }
+  @media (prefers-color-scheme: light) { :root:not([data-theme]) {
+    --bg:#f3f4f6; --panel:#ffffff; --panel2:#f3f5f8; --line:#e3e6ec; --fg:#1f2430; --mut:#6b7280;
+    --acc:#2f6fed; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#b8dbfe; --mefg:#111112; --them:#f1f2f4; --logbg:#ffffff; --sel:#e8f0fe; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#b8dbfe; --sendfg:#111112; --cap:#00040996; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+  } }
+  * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+  ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:var(--line); border-radius:8px; } ::-webkit-scrollbar-track { background:transparent; }
+  ::selection { background:var(--acc); color:var(--accfg); }
+  :focus-visible { outline:2px solid var(--acc); outline-offset:1px; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  html, body { height:100%; }
+  /* Body -> main -> section -> .debug is one flex column: the conversation column always ends at the real bottom of
+   * the viewport, whatever the header height (no `calc(100vh - Npx)` estimates, no gap under the composer). */
+  body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; display:flex; flex-direction:column; }
+  header { flex:none; display:flex; align-items:center; gap:20px; height:50px; padding:0 18px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { display:flex; align-items:center; gap:9px; font-size:16px; margin:0; font-weight:650; letter-spacing:-.03em; white-space:nowrap; }
+  .brand { width:28px; height:28px; display:block; color:#fff; background:#3167de; border-radius:8px; }
+  header .dot { width:8px; height:8px; border-radius:50%; background:var(--mut); display:inline-block; box-shadow:0 0 0 3px color-mix(in srgb, var(--mut) 22%, transparent); transition:background .2s; }
+  header .dot.ok { background:var(--ok); box-shadow:0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); } header .dot.err { background:var(--err); box-shadow:0 0 0 3px color-mix(in srgb, var(--err) 22%, transparent); }
+  header #uptime { white-space:nowrap; max-width:180px; overflow:hidden; text-overflow:ellipsis; cursor:pointer; background:none; border:0; border-right:1px solid var(--line); padding:1px 14px 1px 0; margin-right:5px; font:inherit; font-size:12px; font-variant-numeric:tabular-nums; }
+  header #uptime:hover { color:var(--fg); }
+  header .dot { margin:0 6px; vertical-align:1px; width:7px; height:7px; }
+  nav { display:flex; gap:4px; height:100%; }
+  nav button { background:none; color:var(--mut); border:0; padding:0 13px; font:inherit; font-weight:500; cursor:pointer; position:relative; white-space:nowrap; }
+  nav button:hover { color:var(--fg); }
+  nav button.active { color:var(--acc); font-weight:600; }
+  nav button.active::after { content:''; position:absolute; inset:auto 10px -1px; height:2px; background:currentColor; }
+  header .tools { margin-left:auto; display:flex; align-items:center; gap:3px; }
+  header button.icon, .debug button.icon { display:grid; place-items:center; border:0; color:var(--mut); width:32px; height:32px; padding:0; }
+  header button.icon:hover, .debug button.icon:hover { color:var(--fg); background:var(--hover); }
+  header button.icon.on { color:var(--acc); }
+  .ico { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+  main { display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }
+  #tab-status, #tab-config { padding:14px; }
+  section.tab { display:none; min-height:0; }
+  section.tab.active { display:flex; flex-direction:column; flex:1 1 auto; }
+  #tab-config.active { display:block; overflow:auto; -webkit-overflow-scrolling:touch; }
+  #tab-status.active { display:flex; flex-direction:column; gap:14px; overflow:hidden; }
+  #tab-status .cards { flex:0 1 auto; min-height:0; overflow:auto; }
+  .diag { flex:1 1 320px; min-height:240px; display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .pane { display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:var(--sh); overflow:hidden; }
+  .pane .ph { flex:0 0 auto; padding:8px 14px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; }
+  .pane .ph .hint { font-weight:400; }
+  .pane .ph button { margin-left:auto; }
+  .pane .tabpane { padding:8px 14px; }
+  /* Diagnostics cards: 12-column grid, each card takes the share its content needs (w4 / w8 / w12). */
+  .cards { display:grid; grid-template-columns:repeat(12,1fr); gap:12px; align-items:stretch; }
+  .cards .card { min-width:0; overflow:auto; }
+  #tabs td.url { overflow-wrap:anywhere; max-width:420px; } #tabs tr.site td:first-child { font-weight:600; }
+  .card h3 .hint { font-weight:400; text-transform:none; letter-spacing:0; }
+  .cards .w4 { grid-column:span 4; } .cards .w8 { grid-column:span 8; } .cards .w12 { grid-column:1 / -1; }
+  .card .subh { margin:12px 0 4px; font-size:11px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.07em; }
+  @media (max-width: 1500px) { .cards .w4, .cards .w8 { grid-column:span 6; } }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; box-shadow:var(--sh); }
+  .card h3 { margin:0 0 10px; font-size:11.5px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.07em; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mut); font-weight:500; font-size:12px; }
+  code, .mono { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font-size:12px; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; font-weight:500; border:1px solid var(--line); color:var(--mut); }
+  .pill.connected, .pill.running { color:var(--ok); border-color:var(--ok); }
+  .pill.error { color:var(--err); border-color:var(--err); }
+  .pill.starting { color:var(--warn); border-color:var(--warn); }
+  /* Conversation fills the window below the header; the task list can be folded away. */
+  .debug { display:grid; grid-template-columns:clamp(254px,21vw,304px) minmax(0,1fr); grid-template-rows:minmax(0,1fr); flex:1; min-height:0; }
+  @media (min-width:821px) {
+    body.hide-list .debug { grid-template-columns:minmax(0,1fr); }
+    body.hide-list .col.list { display:none; }
+  }
+  .col { display:flex; flex-direction:column; background:var(--panel); min-height:0; min-width:0; overflow:hidden; }
+  .debug > .col, .debug > * { min-width:0; }
+  .col .hd { min-width:0; }
+  .col .hd > * { min-width:0; overflow-wrap:anywhere; }
+  .col .body { overflow-x:hidden; overflow-wrap:anywhere; }
+  .txcol, .row, .atts, .bubble, .typing { min-width:0; max-width:100%; }
+  .bubble { overflow-wrap:anywhere; }
+  .row .att { min-width:0; }
+  .col .hd, .listhead { flex:none; height:48px; padding:0 16px; display:flex; gap:9px; align-items:center; }
+  .col .hd { border-bottom:1px solid var(--line); }
+  .debug button.icon[aria-pressed="true"] { color:var(--acc); background:color-mix(in srgb,var(--acc) 12%,var(--panel)); }
+  .debug .tx.home #collapseToggle { display:none; }
+  #taskTitle, #taskUrl, #taskIm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #taskTitle { font-weight:600; font-size:14px; }
+  #taskUrl { flex:1; }
+  #taskIm { max-width:28%; }
+  #taskIm:empty { display:none; }
+  .col .body { flex:1; min-height:0; overflow:auto; }
+  .composer { display:flex; align-items:flex-end; gap:4px; padding:8px; border-radius:16px; background:var(--panel); border:1px solid var(--line); box-shadow:0 2px 9px #101d3c0a; transition:border-color .15s; }
+  .composer:focus-within { border-color:var(--acc); }
+  .composer .cbtn[hidden] { display:none; }
+  .composer .cbtn { flex:0 0 auto; width:32px; height:32px; border-radius:50%; border:0; background:transparent; color:var(--fg); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; padding:0; }
+  .composer .cbtn:hover { background:var(--comp-hover); }
+  .composer .cbtn.send { background:var(--acc); color:var(--accfg); }
+  .composer .cbtn.send:hover { filter:brightness(.95); }
+  .composer textarea { flex:1 1 auto; min-width:0; min-height:24px; max-height:192px; padding:4px 4px 4px 8px; margin:0; border:0; outline:none; resize:none; background:transparent; color:var(--fg); font:15px/24px system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; caret-color:var(--fg); }
+  .composer textarea::placeholder { color:var(--mut); opacity:.8; }
+  .col .pending { display:none; flex-wrap:wrap; gap:6px; padding:8px 12px 0; }
+  /* Composer and pending-attachment row share the transcript column's width and centring, so their edges line up
+     with the bubbles above (the column is --bw + 248px wide, capped at 100%). */
+  .col .ft { width:100%; max-width:min(calc(var(--bw) + 248px), 100%); margin:0 auto; padding:0 24px 12px; box-sizing:border-box; }
+  .col .pending { width:100%; max-width:min(calc(var(--bw) + 248px), 100%); margin:0 auto; box-sizing:border-box; }
+  .col .pending .chip { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line); background:var(--panel2); border-radius:12px; padding:5px 8px 5px 10px; font-size:12.5px; color:var(--fg); }
+  .col .pending .chip a { color:var(--muted); text-decoration:none; font-size:14px; padding:0 2px; }
+  .col .pending .chip a:hover { color:#c00; }
+  .col .pending .chip { max-width:100%; overflow-wrap:anywhere; }
+  input, select, textarea { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  textarea::placeholder, input::placeholder { color:var(--cap); }
+  textarea { flex:1 1 auto; min-width:0; width:auto; min-height:44px; max-height:160px; resize:vertical; }
+  button.act { background:var(--acc); color:var(--accfg); border:0; border-radius:8px; padding:8px 16px; font-weight:600; cursor:pointer; font:inherit; transition:filter .12s; }
+  button.act:hover { filter:brightness(1.06); }
+  button.ghost, button.icon { background:transparent; color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:5px 10px; cursor:pointer; font:inherit; font-size:12.5px; transition:background .12s, border-color .12s, color .12s; }
+  button.ghost:hover, button.icon:hover { background:var(--hover); border-color:var(--mut); }
+  button.icon { padding:5px 9px; line-height:1.2; min-width:30px; text-align:center; }
+  button.icon.on { color:var(--acc); border-color:var(--acc); }
+  select.icon { background:transparent; color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:4px 6px; font:inherit; font-size:12.5px; cursor:pointer; }
+  #bwSel { flex:none; color:var(--mut); font-size:12px; border:0; }
+  button.ghost.sm, button.choice { font-size:12px; padding:3px 8px; border-radius:6px; }
+  /* A single scroll area keeps search and refresh available for long lists. */
+  .col.list { background:color-mix(in srgb,var(--panel2) 74%,var(--panel)); border-right:1px solid var(--line); }
+  .listhead { font-size:14px; font-weight:600; padding-right:10px; }
+  .listhead .count, .sitegroup .cnt { font-size:12px; color:var(--mut); font-weight:400; font-variant-numeric:tabular-nums; }
+  #refreshTasks { margin-left:auto; }
+  #refreshTasks:disabled { opacity:.5; cursor:wait; }
+  .listsearch { display:flex; align-items:center; position:relative; margin:0 12px 6px; color:var(--mut); }
+  .listsearch .ico { position:absolute; left:10px; pointer-events:none; width:15px; }
+  .listsearch input { width:100%; height:33px; padding:0 10px 0 32px; background:var(--panel); }
+  .col.list .body { padding:0 9px 8px; }
+  .listfoot { padding:8px 16px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+  #tasksAt { font-size:11.5px; }
+  .list-empty { padding:20px; text-align:center; color:var(--mut); }
+  .sitegroup + .sitegroup { margin-top:6px; border-top:1px solid var(--line); }
+  .sitegroup .title { display:flex; align-items:center; gap:7px; padding:9px 7px 5px; font-size:12px; font-weight:600; }
+  .sitegroup .title .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sitegroup .cnt { margin-left:auto; }
+  .provider { display:inline-grid; place-items:center; flex:none; width:20px; height:20px; border-radius:6px; font:700 11px/1 system-ui; color:var(--brand); background:color-mix(in srgb,var(--brand) 12%,var(--panel)); }
+  [data-family=muse] { --brand:light-dark(#6051c2,#bbb0ff); }
+  [data-family=hark] { --brand:light-dark(#a95c16,#ffbc68); }
+  .taskitem { display:flex; align-items:center; gap:7px; padding:2px 6px 2px 10px; border-radius:7px; cursor:pointer; min-height:28px; }
+  .taskitem:hover { background:var(--hover); }
+  .taskitem .tags:empty { display:none; }
+  /* Per-task actions (rename / archive / delete): a ⋯ button on hover, a small menu, dialogs for the two that ask. */
+  /* Always in the layout (so hovering never changes the row height); merely invisible until the row is hovered. */
+  .taskitem .more { flex:0 0 22px; width:22px; height:22px; border:0; border-radius:6px; background:transparent; color:var(--mut); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; font-size:15px; line-height:1; opacity:0; pointer-events:none; transition:opacity .12s; }
+  .taskitem:hover .more, .taskitem:focus-within .more { opacity:1; pointer-events:auto; }
+  .taskitem .more:hover { background:var(--panel); color:var(--fg); }
+  .taskmenu { position:fixed; z-index:60; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--sh); padding:4px; min-width:140px; display:flex; flex-direction:column; }
+  .taskmenu button { text-align:left; border:0; background:transparent; color:var(--fg); font-size:12.5px; padding:6px 10px; border-radius:6px; cursor:pointer; }
+  .taskmenu button:hover { background:var(--panel2); }
+  .taskmenu button.danger { color:var(--err); }
+  .taskmenu button:disabled { color:var(--mut); cursor:default; }
+  .dlg-back { position:fixed; inset:0; z-index:70; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; }
+  .dlg { background:var(--panel); border:1px solid var(--line); border-radius:14px; box-shadow:var(--sh); width:min(420px, 92vw); padding:18px 20px; }
+  .dlg h3 { margin:0 0 8px; font-size:14.5px; }
+  .dlg p { margin:0 0 12px; font-size:12.5px; color:var(--mut); line-height:1.5; }
+  .dlg input { width:100%; box-sizing:border-box; font:inherit; font-size:13.5px; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); margin-bottom:14px; }
+  .dlg .row { display:flex; justify-content:flex-end; gap:8px; }
+  .dlg .row button { font:inherit; font-size:12.5px; padding:7px 14px; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--fg); cursor:pointer; }
+  .dlg .row button.primary { background:var(--acc); color:var(--accfg); border-color:transparent; }
+  .dlg .row button.danger { background:var(--err); color:#fff; border-color:transparent; }
+  .taskitem.sel { background:var(--sel); border-color:transparent; box-shadow:inset 2px 0 0 var(--acc); }
+  /* State light of the task the page shows: idle (hollow) / replying (pulsing) / waiting on the user (diamond) / no quota (slash). */
+  .taskitem .st { flex:0 0 auto; width:9px; height:9px; border-radius:50%; border:1.5px solid var(--mut); margin:0 1px 0 1px; position:relative; top:0.5px; }
+  .taskitem:not(.cur) .st { border-color:transparent; }
+  .taskitem.cur .st { border-color:var(--mut); }
+  .taskitem.cur .st.busy { border-color:var(--acc); background:var(--acc); animation:ab-pulse 1.2s ease-in-out infinite; }
+  .taskitem.cur .st.await { border-radius:2px; transform:rotate(45deg) scale(.9); border-color:var(--warn, #d97706); background:var(--warn, #d97706); animation:none; }
+  .taskitem.cur .st.off { border-color:var(--mut); background:var(--mut); }
+  .taskitem.cur .st.off::after { content:''; position:absolute; left:-3px; top:3px; width:13px; height:1.5px; background:var(--panel); transform:rotate(-45deg); }
+  @keyframes ab-pulse { 0%, 100% { opacity:1; } 50% { opacity:.35; } }
+  @media (prefers-reduced-motion: reduce) { .taskitem.cur .st.busy { animation:none; } }
+  .sitegroup .curhint { padding:3px 8px; font-size:11.5px; color:var(--mut); }
+  .sitegroup.blocked .title, .sitegroup.blocked .taskitem .n { color:var(--mut); }
+  .sitegroup.blocked .taskitem.sel .n { color:var(--fg); }
+  .badge.off { font-size:10.5px; font-weight:600; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:0 7px; line-height:16px; letter-spacing:.02em; }
+  .sitegroup .curhint b { color:var(--fg); font-weight:600; }
+  .taskitem .n { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  /* Main chat is listed like any other task (no bold); the kind is still visible through its position at the top. */
+  .taskitem.main .n { font-weight:400; }
+  .taskitem .tags { display:flex; gap:3px; flex-wrap:nowrap; overflow:hidden; }
+  .tag { font-size:10px; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:0 6px; white-space:nowrap; line-height:16px; }
+  .tag.im { color:var(--acc); border-color:var(--acc); }
+  .banner { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:7px 12px; margin:4px 0; color:var(--mut); display:flex; gap:8px; align-items:center; }
+  #notices { position:fixed; z-index:55; right:12px; top:54px; width:min(380px,calc(100% - 24px)); max-height:45vh; overflow:auto; }
+  #notices .banner { background:var(--panel); color:var(--fg); overflow-wrap:anywhere; }
+  .banner.error { color:var(--err); border-color:var(--err); }
+  .banner.warn { color:var(--warn); border-color:var(--warn); }
+  .approval { max-width:min(var(--bw),100%); padding:10px 14px; border:1px solid var(--warn); border-radius:16px; background:var(--panel); margin:4px 0; box-shadow:var(--sh); }
+  .approval .q { font-size:14px; line-height:1.5; white-space:pre-wrap; }
+  .approval .opts { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .approval .opts button.deny { color:var(--err); }
+  .approval.choice { border-style:dashed; border-color:var(--line); }
+  .approval .opts button:disabled { opacity:.5; cursor:default; }
+  .approval .opts button.picked { opacity:1; font-weight:600; border-color:currentColor; }
+  .approval .sel { margin-top:6px; font-size:12px; color:var(--mut); }
+  .banner button { margin-left:auto; }
+  .loadmore { text-align:center; padding:6px; color:var(--mut); font-size:12px; cursor:pointer; }
+  .daysep { text-align:center; color:var(--mut); font-size:11px; margin:8px 0 2px; }
+  #conv { padding:0 !important; }
+  .txcol { max-width:min(calc(var(--bw) + 248px), 100%); margin:0 auto; padding:8px 24px 16px; display:flex; flex-direction:column; gap:8px; }
+  .txcol .daysep, .txcol .timesep { text-align:center; color:var(--cap); font-size:11.5px; letter-spacing:.02em; padding:6px 0 2px; }
+  .row { display:flex; flex-direction:column; gap:4px; }
+  .row.me { align-items:flex-end; }
+  .row.them { align-items:flex-start; }
+  .bubble { max-width:min(var(--bw),85%); padding:9px 14px; border-radius:16px; font-size:14px; line-height:22px; white-space:pre-wrap; word-break:break-word; }
+  .row.me .bubble { background:var(--me); color:var(--mefg); }
+  .row.them .bubble { background:var(--them); color:var(--fg); }
+  .bubble .more { display:block; margin-top:6px; font-size:12.5px; color:var(--muted); text-decoration:none; }
+  /* Rich-text messages (markdown rendered by the site, sanitized by the hub): document-like bubble, wider. */
+  .row.them .bubble.md, .row.me .bubble.md { max-width:min(720px,100%); border-radius:18px; white-space:normal; font-size:14px; line-height:1.55; }
+  .bubble.md .md-body.clamp { max-height:300px; overflow:hidden; -webkit-mask-image:linear-gradient(#000 75%,transparent); mask-image:linear-gradient(#000 75%,transparent); }
+  .bubble.md h1, .bubble.md h2, .bubble.md h3, .bubble.md h4, .bubble.md h5 { font-size:14.5px; font-weight:700; margin:12px 0 4px; line-height:1.4; }
+  .bubble.md h1 { font-size:16px; } .bubble.md h2 { font-size:15px; }
+  .bubble.md > .md-body > :first-child, .bubble.md h1:first-child, .bubble.md h2:first-child { margin-top:0; }
+  .bubble.md p { margin:4px 0; }
+  .bubble.md ul, .bubble.md ol { margin:4px 0; padding-left:20px; }
+  .bubble.md li { margin:2px 0; }
+  .bubble.md li > p { margin:0; }
+  .bubble.md code { font:12.5px/1.45 Consolas, "Cascadia Mono", "SF Mono", Menlo, monospace; background:rgba(127,127,127,.16); padding:1px 5px; border-radius:5px; }
+  .bubble.md pre { background:rgba(127,127,127,.14); padding:8px 10px; border-radius:10px; overflow:auto; margin:6px 0; white-space:pre; }
+  .bubble.md pre code { background:none; padding:0; font-size:12.5px; }
+  .bubble.md blockquote { margin:6px 0; padding:2px 10px; border-left:3px solid var(--line); color:var(--mut); }
+  .bubble.md table { border-collapse:collapse; margin:6px 0; font-size:12.5px; display:block; max-width:100%; overflow-x:auto; }
+  .bubble.md th, .bubble.md td { border:1px solid var(--line); padding:3px 8px; text-align:left; vertical-align:top; }
+  .bubble.md th { font-weight:600; background:rgba(127,127,127,.12); }
+  .bubble.md a { color:var(--acc); }
+  .bubble.md hr { border:0; border-top:1px solid var(--line); margin:8px 0; }
+  .bubble.md img { max-width:100%; }
+  .bubble .more:hover { color:var(--fg); }
+  .row .meta { font-size:11px; color:var(--cap); padding:0 6px; }
+  .row .att { display:inline-flex; align-items:center; gap:6px; max-width:min(100%, var(--bw)); border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:12px; padding:5px 10px; margin:4px 4px 0 0; font-size:12.5px; vertical-align:top; }
+  .row .att .nm { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .att a { flex:0 0 auto; white-space:nowrap; margin-left:2px; }
+  /* Log / Browser-call tabs: full-height monospace panes. */
+  .tabpane { flex:1 1 auto; min-height:0; overflow:auto; padding:10px 16px; font-family:ui-monospace, Consolas, "Cascadia Mono", monospace; font-size:12px; line-height:1.5; }
+  .tabpane .info { color:var(--fg); } .tabpane .warn { color:var(--warn); } .tabpane .error { color:var(--err); }
+  .tabpane > div { padding:1px 0; border-bottom:1px solid var(--line); white-space:pre-wrap; word-break:break-all; }
+  #toggleList { flex:0 0 auto; }
+  .trace { font-family:ui-monospace, Consolas, monospace; font-size:11.5px; padding:3px 0; border-bottom:1px solid var(--line); display:grid; grid-template-columns:58px 76px minmax(0,1fr) 52px; gap:6px; }
+  /* Time, tool and duration stay on one line; only the arguments wrap, and only when they are long. */
+  .tabpane > div.trace { white-space:nowrap; word-break:normal; }
+  .trace .args { white-space:pre-wrap; word-break:break-all; min-width:0; }
+  .trace .t { color:var(--mut); } .trace .ok { color:var(--ok); } .trace .bad { color:var(--err); }
+  .form { display:grid; grid-template-columns:170px 1fr; gap:8px 12px; align-items:center; max-width:820px; }
+  .form label { color:var(--mut); } .form .full { grid-column:1 / -1; }
+  .hint { color:var(--mut); font-size:12px; }
+  .typing { display:inline-flex; gap:10px; align-items:center; margin:4px 0 2px; padding:10px 16px; border-radius:22px; background:var(--them); font-size:13px; color:var(--mut); max-width:min(720px,100%); }
+  .typing .dots { display:inline-flex; gap:4px; }
+  .typing i { width:6px; height:6px; border-radius:50%; background:var(--mut); opacity:.4; animation:ab-typing 1.2s infinite; }
+  .typing i:nth-child(2) { animation-delay:.2s; } .typing i:nth-child(3) { animation-delay:.4s; }
+  .typing .live { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:320px; }
+  .typing .steps { color:var(--mut); opacity:.75; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  @keyframes ab-typing { 0%, 80%, 100% { opacity:.3; transform:translateY(0); } 40% { opacity:1; transform:translateY(-3px); } }
+  .hidden { display:none !important; }
+  body.denied { display:grid; place-items:center; height:auto; min-height:100vh; }
+  .denied-card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:28px 36px; max-width:460px; text-align:center; box-shadow:var(--sh); }
+  .denied-card .code { font-size:44px; font-weight:700; color:var(--err); letter-spacing:.06em; }
+  .denied-card h2 { margin:6px 0 10px; font-size:17px; }
+  .denied-card p { margin:6px 0; color:var(--mut); }
+  /* ---- Phones / narrow windows: one column; the conversation replaces the task list, "‹ 任务" comes back ---- */
+  .debug #backToList { display:none; }
+  @media (max-width: 820px) {
+    html, body { overflow-x:hidden; max-width:100%; }
+    .row .att { max-width:100%; }
+    header { padding:0 10px; gap:10px; height:46px; }
+    header h1 { font-size:14px; gap:6px; }
+    header #uptime, #bwSel, #goHome { display:none; }
+    nav { margin-left:auto; gap:0; }
+    nav button { padding:0 8px; }
+    header .tools { margin-left:0; gap:0; }
+    .debug { grid-template-columns:minmax(0,1fr); }
+    .col.list { border-right:0; }
+    .listsearch input { height:38px; font-size:16px; }
+    .taskitem { min-height:38px; }
+    .taskitem .n { font-size:14px; }
+    body:not(.show-tx) .col.tx { display:none; }
+    body.show-tx .col.list { display:none; }
+    /* --vvh tracks visualViewport.height: the layout follows the on-screen keyboard (iOS does not resize vh). */
+    body { height:var(--vvh, 100%); }
+    #toggleList { display:none; }
+    .debug #backToList { display:grid; flex:none; }
+    .col .hd { padding:6px 10px; gap:6px; }
+    .col .hd #taskUrl { text-align:right; min-width:95px; font-size:11px; }
+    .txcol { padding:4px 10px 10px; }
+    .col .ft { padding:0 10px 10px; }
+    .bubble { max-width:92%; }
+    .row.them .bubble.md, .row.me .bubble.md { max-width:100%; }
+    .typing .live { max-width:180px; }
+    .cards .w4, .cards .w8 { grid-column:1 / -1; }
+    #tab-status.active { display:block; overflow:auto; }
+    #tab-status .cards { overflow:visible; }
+    .diag { grid-template-columns:1fr; }
+    .pane { height:44vh; }
+    .trace { grid-template-columns:58px 56px minmax(0,1fr) 44px; }
+    .form { grid-template-columns:1fr; gap:4px 8px; }
+    .col .ft { padding-bottom:calc(10px + env(safe-area-inset-bottom, 0px)); }
+  }
+  /* iOS 15.4+ / modern mobile browsers: dvh keeps the composer above the toolbar. */
+  /* Touch: iOS zooms into fields under 16px on focus; icon buttons get a 36px hit area. */
+  @media (pointer: coarse) {
+    .composer textarea { font-size:16px; }
+    .composer .cbtn { width:36px; height:36px; }
+    .taskitem .more { opacity:1; pointer-events:auto; width:32px; flex-basis:32px; height:32px; }
+  }
+  @media (max-width:410px) { .brand-name { display:none; } nav { margin-left:0; } header .tools { margin-left:auto; } }
+  :root { color-scheme:light dark; }
+  [data-theme=light] { color-scheme:light; }
+  [data-theme=dark] { color-scheme:dark; }
+  .tx.home :is(#conv,.ft,#pending,#bwSel,#goHome) { display:none !important; }
+  .tx:not(.home) .overview { display:none; }
+  .overview { flex:1; display:flex; flex-direction:column; overflow:auto; padding:24px 32px; }
+  .launch { margin:auto; width:min(650px,100%); padding-bottom:6vh; }
+  .launch h2 { margin:0 0 22px; text-align:center; font-size:22px; letter-spacing:.02em; font-weight:600; }
+  .bridge { display:block; width:min(260px,100%); margin:0 auto 15px; color:var(--acc); }
+  #quick { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr)); gap:12px; }
+  #quick .hint { text-align:center; grid-column:1 / -1; }
+  .shortcut { padding:15px 16px; display:grid; gap:12px; text-align:left; font:inherit; border:1px solid var(--line); border-radius:13px; color:var(--fg); background:var(--panel); cursor:pointer; transition:background .15s,border-color .15s; }
+  .shortcut:hover { border-color:color-mix(in srgb,var(--brand) 48%,var(--line)); background:color-mix(in srgb,var(--brand) 4%,var(--panel)); }
+  .shortcut, .shortcut > span, .shortcut b { min-width:0; }
+  .shortcut > span { display:flex; gap:8px; align-items:center; }
+  .shortcut b { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; font-weight:600; font-size:15px; }
+  .shortcut .ico, .shortcut small { margin-left:auto; color:var(--mut); }
+  .shortcut small { font-size:12px; white-space:nowrap; }
+  .shortcut small::before { content:''; display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:5px; vertical-align:2px; background:currentColor; }
+  .shortcut .busy { color:var(--acc); }
+  .shortcut .await { color:var(--warn); }
+  .shortcut .idle::before { background:var(--ok); }
+</style>
+</head>
+<body>
+<div id="notices" role="status"></div>
+<header>
+  <h1 aria-label="agent-bridge"><svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 21h22M6 17q10-17 20 0M10 13v8m12-8v8m-6-12v12"/></svg><span class="brand-name">agent-bridge</span></h1>
+  <nav>
+    <button data-tab="debug" class="active">对话</button>
+    <button data-tab="config">配置</button>
+    <button data-tab="status" title="上面：relay / 渠道 / 标签页 / 绑定 / 通知；下面：日志 | 调用记录">诊断</button>
+  </nav>
+  <div class="tools">
+    <button class="hint" id="uptime" title="查看连接状态与诊断"><span class="dot" id="hdot"></span><span id="runtime">连接中</span></button>
+    <button class="icon" id="notifyBtn" title="开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0M12 3V2"/></svg></button>
+    <button class="icon" id="themeBtn" aria-label="切换明暗主题"></button>
+  </div>
+</header>
+
+<main>
+  <section class="tab" id="tab-status">
+    <div class="cards">
+      <div class="card w4"><h3>Hub</h3><div id="relay" class="mono">…</div><div class="hint" style="margin-top:6px;overflow-wrap:anywhere">配置文件：<code id="cfgpath"></code></div><div class="subh">主动通知</div><div id="notify" class="mono">…</div></div>
+      <div class="card w8"><h3>渠道与会话</h3><table id="channels"><thead><tr><th>id</th><th>状态</th><th>详情</th><th>since</th></tr></thead><tbody></tbody></table><div class="subh">会话 → 任务<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">每个飞书 chat_id / 钉钉 conversationId 各绑一个任务，IM 里 <code>/use</code> 切换；没记过的走默认任务</span></div><table id="bindings"><thead><tr><th>chatKey</th><th>site</th><th>task</th></tr></thead><tbody></tbody></table><div class="hint" id="seen"></div></div>
+      <div class="card w12"><h3>标签页<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">Hub 管着的站点标签页 + 浏览器里 relay 看得到的其他标签页（可远程关闭）</span></h3><table id="tabs"><thead><tr><th>标签页</th><th>Edge 标签组</th><th>选项</th><th>地址</th><th></th></tr></thead><tbody></tbody></table></div>
+    </div>
+    <div class="diag">
+      <div class="pane"><div class="ph">日志<button class="ghost sm" id="clearLogs" title="清空这里的显示（Hub 日志文件不受影响）">清空</button></div><div class="tabpane" id="logs"></div></div>
+      <div class="pane"><div class="ph">调用记录<span class="hint">Hub 对浏览器执行的操作</span><button class="ghost sm" id="clearTraces" title="清空这里的显示">清空</button></div><div class="tabpane" id="traces"></div></div>
+    </div>
+  </section>
+
+  <section class="tab active" id="tab-debug">
+    <div class="debug">
+      <div class="col list">
+        <div class="listhead">会话<span class="count" id="taskCount">—</span><button class="icon" id="refreshTasks" title="刷新全部会话" aria-label="刷新会话"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.8 7M20 4v6h-6"/></svg></button></div>
+        <label class="listsearch"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="taskSearch" type="search" placeholder="搜索会话或站点" autocomplete="off" aria-label="搜索会话或站点"></label>
+        <div class="body" id="taskList"></div>
+        <div class="listfoot"><span class="hint" id="tasksAt"></span></div>
+      </div>
+      <div class="col tx home">
+        <div class="hd">
+          <button class="icon" id="toggleList" title="隐藏会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+          <button class="icon" id="backToList" title="返回会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg></button>
+          <button class="icon" id="goHome" title="返回会话概览"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9H3zM9 20v-7h6v7"/></svg></button>
+          <b id="taskTitle">会话概览</b>
+          <span class="hint" id="taskUrl"></span>
+          <span class="hint" id="taskIm"></span>
+          <button class="icon" id="collapseToggle" type="button" aria-label="启用长消息折叠" aria-pressed="false" title="长消息折叠：关闭（默认展开）"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h12M4 13h9M4 17h7M16 14l4 3-4 3"/></svg></button>
+          <select id="bwSel" aria-label="气泡宽度" class="icon" title="气泡最大宽度（仅桌面）"><option value="520">520 px</option><option value="640">640 px</option><option value="760">760 px</option><option value="960">960 px</option></select>
+        </div>
+        <div class="overview">
+          <div class="launch">
+            <svg class="bridge" viewBox="0 0 260 82" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+              <g stroke-opacity=".24"><path d="M46 60h168M69 68h36m8 0h44m8 0h26M95 76h37m8 0h21M20 48h18m185 0h17M64 28h16m99 0h18"/><circle cx="40" cy="31" r="3"/><circle cx="216" cy="22" r="2"/></g>
+              <path d="M57 54q73-81 146 0" stroke-width="2.4"/><path d="M76 36v18m18-30v30m18-39v39m18-41v41m18-39v39m18-30v30m18-18v18" stroke-opacity=".5"/>
+              <path d="M33 54h194M76 30v29m108-29v29" stroke-width="2.5"/><circle cx="76" cy="30" r="3" fill="currentColor"/><circle cx="184" cy="30" r="3" fill="currentColor"/>
+            </svg>
+            <h2>继续对话</h2>
+            <div id="quick"><div class="hint">正在读取会话…</div></div>
+          </div>
+        </div>
+        <div class="body" id="conv"></div>
+        <div class="pending" id="pending"></div>
+        <div class="ft">
+          <div class="composer">
+            <button class="cbtn" id="attachBtn" title="添加附件（随下一条消息发送）" aria-label="Attach file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+            <textarea id="outText" rows="1" placeholder="输入消息…" aria-label="输入消息"></textarea>
+            <button class="cbtn send" id="sendBtn" title="发送（Enter；Shift+Enter 换行）" aria-label="Send" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
+            <input type="file" id="fileInput" multiple hidden>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="tab" id="tab-config">
+    <div class="card">
+      <h3>config.yaml（密钥保存后显示为掩码 ********xxxx；掩码或留空 = 保留原值）</h3>
+      <div class="form" id="cfgform"></div>
+      <div style="margin-top:12px;display:flex;gap:8px;align-items:center">
+        <button class="act" id="saveBtn">保存</button>
+        <button class="ghost" id="saveReloadBtn">保存并重载渠道</button>
+        <button class="ghost" id="reloadBtn">仅重载渠道</button>
+        <span class="hint" id="cfgmsg"></span>
+      </div>
+      <details style="margin-top:10px"><summary class="hint">原始 YAML（只读）</summary><pre id="rawyaml" class="mono" style="white-space:pre-wrap"></pre></details>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const LS = { token: 'agent_bridge_token', theme: 'agent_bridge_theme', chats: 'agent_bridge_chats', chat: 'agent_bridge_chat', log: 'agent_bridge_log', collapse: 'agent_bridge_collapse' };
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let TOKEN = localStorage.getItem(LS.token) || '';
+  const m = location.hash.match(/token=([^&]+)/); if (m) { TOKEN = decodeURIComponent(m[1]); localStorage.setItem(LS.token, TOKEN); history.replaceState(null, '', location.pathname); }
+  // No token (or an invalid one) => refuse outright. No prompt, no retry.
+  let DENIED = false;
+  const deny = (title, detail) => {
+    DENIED = true;
+    try { es?.close(); } catch {}
+    document.body.className = 'denied';
+    document.body.innerHTML = `<div class="denied-card"><div class="code">403</div><h2>${esc(title)}</h2><p>${esc(detail)}</p><p class="hint">请使用 Hub 启动日志中带 <code>#token=…</code> 的完整地址打开控制台。</p></div>`;
+    throw new Error('denied');
+  };
+  if (!TOKEN) deny('未授权', '缺少访问令牌。');
+
+  // ---- theme ----
+  const themeBtn = $('#themeBtn');
+  const applyTheme = (t) => {
+    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+    const light = t ? t === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
+    themeBtn.innerHTML = light ? '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a7.5 7.5 0 0 0 10 10Z"/></svg>' : '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>';
+    themeBtn.title = light ? '切换至深色' : '切换至浅色';
+  };
+  let theme = localStorage.getItem(LS.theme) || '';
+  applyTheme(theme);
+  themeBtn.onclick = () => { const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); theme = cur === 'light' ? 'dark' : 'light'; localStorage.setItem(LS.theme, theme); applyTheme(theme); };
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (!localStorage.getItem(LS.theme)) applyTheme(''); });
+
+  // ---- bubble width (desktop only; phones keep a share of the screen) ----
+  { const sel = $('#bwSel'); const sizes = [520, 640, 760, 960];
+    const applyBw = (v) => { document.documentElement.style.setProperty('--bw', v + 'px'); sel.value = String(v); };
+    sel.onchange = () => { const v = Number(sel.value); if (!sizes.includes(v)) return; localStorage.setItem('agent_bridge_bubble', String(v)); applyBw(v); };
+    const saved = Number(localStorage.getItem('agent_bridge_bubble'));
+    applyBw(sizes.includes(saved) ? saved : 640); }
+
+  const api = async (method, path, body) => {
+    const r = await fetch(path, { method, headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401 && !path.startsWith('/api/events')) deny('未授权', '访问令牌无效或已变更。');
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  };
+  const apiForm = async (path, formData) => {
+    const r = await fetch(path, { method: 'POST', headers: { authorization: 'Bearer ' + TOKEN }, body: formData });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) deny('未授权', '访问令牌无效或已变更。');
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  };
+  const fmtSize = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+  const hm = (ms) => new Date(ms).toTimeString().slice(0, 8);
+  // Write to the DOM only when the content changed: the status poll (5s) and transcript poll (3-5s) must not wipe the user's text selection.
+  const setHtml = (el, html) => { if (!el) return false; if (el.__html === html) return false; el.__html = html; el.innerHTML = html; return true; };
+  const setText = (el, text) => { if (el && el.__text !== text) { el.__text = text; el.textContent = text; } };
+  // Panes follow new entries only while the user is at the bottom; scrolled up, they stay where they are.
+  const stick = (el) => { if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) el.scrollTop = el.scrollHeight; };
+  const ago = (s) => s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h ' + Math.round((s % 3600) / 60) + 'm';
+
+  // ---- tabs ----
+  const tabs = document.querySelectorAll('nav button');
+  tabs.forEach((b) => b.onclick = () => { tabs.forEach((x) => x.classList.toggle('active', x === b)); document.querySelectorAll('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + b.dataset.tab)); if (b.dataset.tab === 'config') loadConfig(); });
+
+  let status = null;
+  let lastBindingsKey = '';
+  let lastCurrentKey = '';
+  const currentName = (site) => { const c = status?.current?.[site]; return c && c.name ? c.name : ''; };
+  // ---- tasks (site-centric navigation) ----
+  let taskLists = { hark: { tasks: [] }, muse: { tasks: [] } };
+  let restoreTask = (() => { try { const v = JSON.parse(localStorage.getItem(LS.chat) || 'null'); return v && v.site && v.name ? v : null; } catch { return null; } })(); // { site, name }
+  let selected = null;
+  const siteLabel = { hark: 'hark.com', muse: 'muse.ai' };
+  // Site keys: `hark` / `muse` (default browser) and `site@browser` for the same site in a second browser.
+  const familyOf = (k) => String(k).split('@')[0];
+  // Browser id → label: `helium-this-computer` → Helium, `edge-this-computer` → Edge, `firefox-2` → Firefox.
+  const browserName = (id) => id.replace(/-(this-computer|dell|on-\S+)$/, '').replace(/-\d+$/, '').replace(/^\w/, (c) => c.toUpperCase());
+  const siteName = (site) => {
+    const browser = site.split('@')[1] || status?.sites?.find((s) => s.site === site)?.browser;
+    return (siteLabel[familyOf(site)] || site) + ' · ' + (browser ? browserName(browser) : '默认');
+  };
+  const provider = (site) => '<span class="provider" aria-hidden="true">' + esc(site[0]?.toUpperCase()) + '</span>';
+  // Group by provider, with unavailable browsers last in each group.
+  const siteOrder = (a, b) => {
+    const f = (k) => { const i = ['muse', 'hark'].indexOf(familyOf(k)); return i < 0 ? 9 : i; };
+    const d = f(a) - f(b); if (d) return d;
+    const off = (k) => ((status?.blocked || {})[k] ? 1 : 0);
+    const o = off(a) - off(b); if (o) return o;
+    const ba = a.includes('@') ? 1 : 0, bb = b.includes('@') ? 1 : 0;
+    return ba - bb || a.localeCompare(b);
+  };
+  const siteKeys = () => { const ks = Object.keys(taskLists || {}); for (const k of ['hark', 'muse']) if (!ks.includes(k)) ks.push(k); return ks.sort(siteOrder); };
+  const chatKeyOf = (t) => `web:${t.site}:${t.name}`;
+  const imBindingsOf = (t) => (status?.bindings || []).filter((b) => b.binding.site === t.site && b.binding.task.name === t.name && !b.chatKey.startsWith('web:')).map((b) => b.chatKey);
+  let overviewHint = '正在读取会话…';
+  let listVersion = 0;
+  async function loadTasks(refresh) {
+    const version = ++listVersion;
+    const button = $('#refreshTasks');
+    button.disabled = true;
+    $('#tasksAt').textContent = '正在读取会话…';
+    try {
+      const cached = await api('GET', '/api/tasks?cached=1');
+      if (version !== listVersion) return;
+      const pending = Object.keys(cached).filter(site => refresh || cached[site].stale);
+      taskLists = cached;
+      for (const site of pending) taskLists[site].loading = true;
+      const paint = () => {
+        const groups = Object.values(taskLists);
+        const waiting = groups.filter(g => g.loading).length;
+        const failed = groups.filter(g => g.error).length;
+        overviewHint = waiting ? '正在读取会话…' : failed ? '读取失败，请刷新会话列表' : '暂无可打开的会话';
+        $('#tasksAt').textContent = waiting ? '正在更新 ' + waiting + ' 个站点…' :
+          failed ? failed + ' 个站点读取失败' : '更新于 ' + hm(Date.now());
+        renderTasks();
+        // A saved deep link can point at a thread no longer listed, with no composer.
+        // Restore only after this site's results arrive. A user's click always takes precedence.
+        if (restoreTask) {
+          const { site, name, url } = restoreTask;
+          const group = taskLists[site];
+          if (!group?.loading && !group?.error) {
+            restoreTask = null;
+            const task = (url && group?.tasks.find(t => t.url === url)) ||
+              group?.tasks.find(t => t.name === name && (!url || !t.url || t.url === url));
+            if (task) void selectTask({ site, name:task.name, url:task.url || url });
+            else localStorage.removeItem(LS.chat);
+          }
+        }
+      };
+      paint();
+      await Promise.all(pending.map(async site => {
+        let result;
+        try {
+          result = await api('GET', '/api/tasks?site=' + encodeURIComponent(site) + (refresh ? '&refresh=1' : ''));
+        } catch (e) { result = { tasks:cached[site].tasks, error:e.message }; }
+        if (version !== listVersion) return;
+        taskLists[site] = result;
+        paint();
+      }));
+    } catch (e) {
+      $('#tasksAt').textContent = '读取失败：' + e.message;
+      overviewHint = '读取失败，请刷新会话列表';
+      renderOverview();
+    } finally { if (version === listVersion) button.disabled = false; }
+  }
+  // Reuse the sidebar's site + task references. Never navigate on behalf of an overview refresh.
+  function renderOverview() {
+    if (selected) return;
+    const quick = $('#quick');
+    const buttons = [];
+    for (const site of siteKeys()) {
+      const tasks = taskLists[site]?.tasks || [];
+      const current = status?.current?.[site];
+      const task = (current?.url && tasks.find((t) => t.url === current.url)) ||
+        tasks.find((t) => t.name === current?.name) || tasks.find((t) => t.kind === 'main');
+      if (!task) continue;
+      const act = status?.activity?.[site];
+      const blocked = status?.blocked?.[site] || act?.blocked;
+      const active = current && (current.url && task.url ? current.url === task.url : current.name === task.name);
+      const [state,label] = blocked ? ['off','无法发送'] : !active ? ['', '打开'] :
+        act?.awaiting ? ['await', act.awaiting === 'choice' ? '待选择' : '待授权'] :
+        act?.busy ? ['busy','回复中'] : act ? ['idle','空闲'] : ['', '打开'];
+      const button = document.createElement('button');
+      button.className = 'shortcut'; button.dataset.family = familyOf(site);
+      button.title = task.name + (blocked ? ' · ' + blocked : '');
+      button.innerHTML = '<span>' + provider(site) + esc(siteName(site)) + '<small class="' + state + '">' + label + '</small></span>' +
+        '<span><b>' + esc(task.name) + '</b><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span>';
+      button.onclick = () => selectTask({ site, name:task.name, url:task.url });
+      buttons.push(button);
+    }
+    if (buttons.length) quick.replaceChildren(...buttons);
+    else quick.replaceChildren(Object.assign(document.createElement('div'), { className:'hint', textContent:overviewHint }));
+  }
+  function renderTasks() {
+    const list = $('#taskList'); list.innerHTML = '';
+    let visibleCount = 0;
+    const query = ($('#taskSearch')?.value || '').trim().toLocaleLowerCase();
+    for (const site of siteKeys()) {
+      const g = document.createElement('div'); g.className = 'sitegroup';
+      const t = taskLists[site] || { tasks: [] };
+      const shownTasks = t.tasks.filter((task) => !query || (task.name + ' ' + siteName(site)).toLocaleLowerCase().includes(query));
+      if (query && !shownTasks.length) continue;
+      visibleCount += shownTasks.length;
+      const blocked = (status?.blocked || {})[site] || '';
+      if (blocked) g.classList.add('blocked');
+      g.dataset.family = familyOf(site);
+      g.innerHTML = '<div class="title">' + provider(site) + '<span class="name">' + esc(siteName(site)) + '</span>' +
+        (blocked ? '<span class="badge off" title="' + esc(blocked) + '">无额度</span>' : '') + '<span class="cnt">' + (t.loading ? '更新中…' : shownTasks.length) + '</span></div>';
+      for (const task of shownTasks) {
+        const cur = currentName(site) === task.name;
+        const d = document.createElement('div'); d.className = 'taskitem' + (task.kind === 'main' ? ' main' : '') + (selected && selected.site === site && selected.name === task.name ? ' sel' : '') + (cur ? ' cur' : '');
+        const act = cur ? ((status?.activity || {})[site] || null) : null;
+        const state = !act ? 'idle' : act.blocked ? 'off' : act.awaiting ? 'await' : act.busy ? 'busy' : 'idle';
+        const stateTitle = { idle: '页面正在显示这个任务（空闲）', busy: act?.text || '正在回复', await: act?.awaiting === 'choice' ? '等待你的选择' : '请求授权', off: '无法发送：' + (act?.blocked || '') }[state];
+        if (cur) d.title = stateTitle;
+        const ims = imBindingsOf({ site, name: task.name });
+        const caps = (status?.caps || {})[site] || {};
+        const canAny = task.kind !== 'main' && (caps.rename || caps.archive || caps.del);
+        const ord = /^(.*) #(\d+)$/.exec(task.name);
+        const shown = ord ? `${ord[1]} (${ord[2]})` : task.name;
+        d.innerHTML = `<span class="st ${state}"></span><span class="n" title="${esc(task.name)}">${esc(shown)}</span><span class="tags">${ims.map((k) => `<span class="tag im" title="IM 会话 ${esc(k)}">${esc(k.length > 14 ? k.slice(0, 12) + '…' : k)}</span>`).join('')}</span>`;
+        d.onclick = () => selectTask({ site, name: task.name, url: task.url });
+        d.tabIndex = 0;
+        d.onkeydown = (e) => { if (e.target === d && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); d.click(); } };
+        if (task.kind !== 'main') {
+          const more = document.createElement('button'); more.className = 'more'; more.title = canAny ? '管理这个会话' : '这个站点不支持改名/归档/删除'; more.textContent = '⋯';
+          more.onclick = (ev) => { ev.stopPropagation(); openTaskMenu(ev.currentTarget, { site, name: task.name, url: task.url }, caps); };
+          d.appendChild(more);
+        }
+        g.appendChild(d);
+      }
+      const cn = currentName(site);
+      if (!t.loading && cn && !t.tasks.some((x) => x.name === cn || (x.url && x.url === status?.current?.[site]?.url))) {
+        const e = document.createElement('div'); e.className = 'curhint'; e.title = cn;
+        e.textContent = cn.startsWith('https://') ? '当前页面未匹配到会话' : '页面当前显示：' + cn; g.appendChild(e);
+      }
+      if (t.error) { const e = document.createElement('div'); e.className = 'hint'; e.style.padding = '4px 8px'; e.textContent = t.error; g.appendChild(e); }
+      list.appendChild(g);
+    }
+    const allCount = siteKeys().reduce((n, site) => n + (taskLists[site]?.tasks?.length || 0), 0);
+    $('#taskCount').textContent = query ? `${visibleCount} / ${allCount}` : `${allCount} 个`;
+    if (query && !visibleCount) list.innerHTML = '<div class="list-empty">没有匹配的会话</div>';
+    renderOverview();
+  }
+  $('#taskSearch').addEventListener('input', renderTasks);
+  $('#refreshTasks').onclick = () => loadTasks(true);
+  loadTasks(false);
+
+  // ---- task management (rename / archive / delete, done on the site itself through the hub) ----
+  function closeTaskMenu() { document.querySelectorAll('.taskmenu').forEach((m) => m.remove()); }
+  document.addEventListener('click', closeTaskMenu);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeTaskMenu(); });
+  function openTaskMenu(anchor, t, caps) {
+    closeTaskMenu();
+    const m = document.createElement('div'); m.className = 'taskmenu';
+    const item = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = (ev) => { ev.stopPropagation(); closeTaskMenu(); fn(); }; m.appendChild(b); };
+    if (caps.rename) item('重命名…', () => askDialog({ title: '重命名会话', text: '改的是 ' + siteName(t.site) + ' 里的真实名字。', value: t.name, ok: '保存', onOk: (v) => manage(t, 'rename', { newName: v }) }));
+    if (caps.archive) item('归档', () => confirmDialog({ title: '归档这个会话？', text: '「' + t.name + '」会从列表消失；在站点侧边栏的「Show archived chats」里可以恢复。', ok: '归档', onOk: () => manage(t, 'archive') }));
+    if (caps.unarchive) item('恢复最近归档的…', () => askDialog({ title: '恢复归档的会话', text: '输入归档时的会话名（不带 #2 这类序号）。', value: '', ok: '恢复', onOk: (v) => manage({ site: t.site, name: v }, 'unarchive') }));
+    if (caps.del) item('删除…', () => confirmDialog({ title: '删除这个会话？', text: '「' + t.name + '」会被永久删除，无法撤销。', needText: baseName(t.name), ok: '删除', danger: true, onOk: () => manage(t, 'delete') }));
+    if (!m.children.length) { const b = document.createElement('button'); b.disabled = true; b.textContent = '这个站点不支持'; m.appendChild(b); }
+    document.body.appendChild(m);
+    const r = anchor.getBoundingClientRect();
+    m.style.left = Math.min(r.right - 4, innerWidth - m.offsetWidth - 8) + 'px';
+    m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
+  }
+  const baseName = (n) => n.replace(/ #\d+$/, '');
+  async function manage(t, action, extra) {
+    try {
+      await api('POST', '/api/session/' + action, { ...t, ...(extra || {}) });
+      toast({ rename: '✅ 已改名', archive: '✅ 已归档', unarchive: '✅ 已恢复', delete: '✅ 已删除' }[action] || '✅ 完成');
+      if (selected && selected.site === t.site && selected.name === t.name && action !== 'rename') showOverview();
+      await loadTasks(true);
+    } catch (e) { toast('失败：' + e.message, 'error'); }
+  }
+  function dialog(build) {
+    const back = document.createElement('div'); back.className = 'dlg-back';
+    const d = document.createElement('div'); d.className = 'dlg'; back.appendChild(d); document.body.appendChild(back);
+    const close = () => back.remove();
+    back.onclick = (e) => { if (e.target === back) close(); };
+    build(d, close);
+    const f = d.querySelector('input'); if (f) { f.focus(); if (f.dataset.select === '1') f.select(); }
+    return close;
+  }
+  function askDialog({ title, text, value, ok, onOk }) {
+    dialog((d, close) => {
+      d.innerHTML = `<h3>${esc(title)}</h3><p>${esc(text)}</p><input type="text" value="${esc(value)}" data-select="1"><div class="row"><button class="cancel">取消</button><button class="primary">${esc(ok)}</button></div>`;
+      const input = d.querySelector('input');
+      const go = async () => { const v = input.value.trim(); if (!v) { input.focus(); return; } close(); await onOk(v); };
+      d.querySelector('.primary').onclick = go; d.querySelector('.cancel').onclick = close;
+      input.onkeydown = (e) => { if (e.key === 'Enter') go(); if (e.key === 'Escape') close(); };
+    });
+  }
+  function confirmDialog({ title, text, needText, ok, danger, onOk }) {
+    dialog((d, close) => {
+      d.innerHTML = `<h3>${esc(title)}</h3><p>${esc(text)}</p>${needText ? `<input type="text" placeholder="输入会话名确认：${esc(needText)}">` : ''}<div class="row"><button class="cancel">取消</button><button class="${danger ? 'danger' : 'primary'}">${esc(ok)}</button></div>`;
+      const btn = d.querySelector(danger ? '.danger' : '.primary'); const input = d.querySelector('input');
+      if (input) { btn.disabled = true; btn.style.opacity = '.5'; input.oninput = () => { const on = input.value.trim() === needText; btn.disabled = !on; btn.style.opacity = on ? '' : '.5'; }; }
+      btn.onclick = async () => { if (btn.disabled) return; close(); await onOk(); };
+      d.querySelector('.cancel').onclick = close;
+      d.onkeydown = (e) => { if (e.key === 'Escape') close(); if (e.key === 'Enter' && !btn.disabled) btn.click(); };
+    });
+  }
+
+  // ---- transcript ----
+  const convEl = $('#conv');
+  const txKey = (t) => `agent_bridge_tx7_${t.site}_${t.name}`; // v7: hark table cards carry a real <table>; v1-v6 caches are ignored
+  let tx = { messages: [], hasMoreOlder: true, showing: true, loading: false, stick: true };
+  // Sends awaiting a reply: task key -> { text, at }. Drives transcript polling and the typing indicator.
+  const awaiting = new Map();
+  const AWAIT_MAX_MS = 15 * 60_000;
+  // The page's copy of what we sent: same text, or (file-only sends) same attachment names with empty text.
+  const stripStamp = (t) => (t || '').replace(/\s*\d{1,2}:\d{2}\s*[AP]M\s*$/, '').trim();
+  const isOurSend = (m, text) => m.role === 'user' && (stripStamp(m.text) === text.trim() || (m.text || '').trim() === text.trim() || (!(m.text || '').trim() && (m.attachments || []).map((x) => x.name).join(' ') === text.trim()));
+  const cachePut = (t) => localStorage.setItem(txKey(t), JSON.stringify({ messages: tx.messages.slice(-300), hasMoreOlder: tx.hasMoreOlder, at: Date.now() }));
+  const cacheGet = (t) => { try { return JSON.parse(localStorage.getItem(txKey(t)) || 'null'); } catch { return null; } };
+  function renderTx() {
+    if (!selected) return;
+    const t = selected;
+    $('#taskTitle').textContent = t.name;
+    $('#taskTitle').title = t.name;
+    $('#taskUrl').textContent = siteName(t.site);
+    $('#taskUrl').title = tx.url || '';
+    $('#taskIm').textContent = imBindingsOf(t).length ? 'IM：' + imBindingsOf(t).join(', ') : '';
+    // Same messages, same flags => keep the DOM (and the user's selection); only the live typing label may move.
+    const aw = tx.showing ? awaiting.get(chatKeyOf(t)) : null;
+    const key = JSON.stringify([collapseEnabled, tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', !!aw, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval])]);
+    if (tx.__key === key) {
+      const lv = convEl.querySelector('.typing .live');
+      if (lv) lv.textContent = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
+      const ph = outText.placeholder; const want = tx.activity && tx.activity.blocked ? '暂时无法发送' : '输入消息…'; if (ph !== want) outText.placeholder = want;
+      return;
+    }
+    tx.__key = key;
+    tx.prevH = convEl.scrollHeight; tx.prevTop = convEl.scrollTop;
+    convEl.innerHTML = '';
+    const col = document.createElement('div'); col.className = 'txcol';
+    if (!tx.showing || tx.opening) {
+      const b = document.createElement('div'); b.className = 'banner'; b.innerHTML = tx.opening ? '<span>正在让浏览器页面切换到这个任务…</span>' : `<span>浏览器页面当前显示的是该站的另一个任务。</span><button class="ghost sm">切回此任务</button>`;
+      const bb = b.querySelector('button'); if (bb) bb.onclick = () => selectTask(t); col.appendChild(b);
+    }
+    if (tx.hasMoreOlder) { const lm = document.createElement('div'); lm.className = 'loadmore'; lm.textContent = tx.loading ? '加载更早的消息…' : '↑ 加载更早的消息'; lm.onclick = () => loadOlder(); col.appendChild(lm); }
+    let lastDate = null, lastTime = null;
+    for (const m of tx.messages) {
+      // One header line per time group with date and time together ("Dec 11, 9:32 PM"): dates are resolved by the hub, so
+      // a conversation picked up days later still reads in order.
+      if ((m.time && m.time !== lastTime) || (m.date && m.date !== lastDate)) {
+        lastDate = m.date || lastDate;
+        const d = document.createElement('div'); d.className = 'timesep';
+        d.textContent = m.date && m.time ? m.date + ', ' + m.time : (m.date || m.time);
+        col.appendChild(d);
+      }
+      lastTime = m.time || lastTime;
+      col.appendChild(renderMsg(m));
+    }
+    if (!tx.messages.length && tx.showing) col.appendChild(Object.assign(document.createElement('div'), { className: 'hint', style: 'padding:12px;text-align:center', textContent: '（暂无消息）' }));
+    if (tx.showing && tx.activity && tx.activity.blocked) { const bb = document.createElement('div'); bb.className = 'banner error'; bb.innerHTML = '<span>无法发送：' + esc(tx.activity.blocked) + '</span>'; col.appendChild(bb); }
+    outText.placeholder = tx.activity && tx.activity.blocked ? '暂时无法发送' : '输入消息…';
+    {
+      if (aw) {
+        const tp = document.createElement('div'); tp.className = 'typing'; tp.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
+        const live = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
+        const lbl = document.createElement('span'); lbl.className = 'live'; lbl.textContent = live; tp.appendChild(lbl);
+        if (aw.steps.length > 1) { const st = document.createElement('span'); st.className = 'steps'; st.textContent = aw.steps.slice(-4).join(' → '); st.title = aw.steps.join('\n'); tp.appendChild(st); }
+        col.appendChild(tp);
+      } }
+    convEl.appendChild(col);
+    // Rich bodies shorter than the clamp need no toggle.
+    for (const body of col.querySelectorAll('.md-body.clamp')) if (body.scrollHeight <= 300) { body.classList.remove('clamp'); const more = body.parentElement.querySelector('.more'); if (more) more.hidden = true; }
+    // Scroll policy: a freshly opened chat shows the newest message; otherwise keep the user's reading position
+    // (shift by the height change so prepended history or appended replies do not move what is on screen).
+    const prevH = tx.prevH || 0, prevTop = tx.prevTop || 0;
+    // Apply synchronously (layout is up to date once scrollHeight is read) and again after layout settles;
+    // requestAnimationFrame is not used because it never fires in a background tab.
+    const apply = () => {
+      if (tx.stick) convEl.scrollTop = convEl.scrollHeight;
+      else if (prevH > 0) convEl.scrollTop = prevTop + (convEl.scrollHeight - prevH);
+    };
+    apply();
+    setTimeout(apply, 150);
+    setTimeout(apply, 800);
+  }
+  function renderMsg(m) {
+    const d = document.createElement('div'); d.className = 'row ' + (m.role === 'user' ? 'me' : 'them'); d.dataset.id = m.id;
+    if (m.html && m.html.trim()) {
+      const b = document.createElement('div'); b.className = 'bubble md';
+      const body = document.createElement('div'); body.className = 'md-body'; body.innerHTML = m.html; b.appendChild(body);
+      d.appendChild(b);
+      if (collapseEnabled && m.text && m.text.length > 900) collapse(b, m.text, m.id, body);
+    } else if ((m.text && m.text.trim()) || !m.attachments?.length) { const b = document.createElement('div'); b.className = 'bubble'; b.textContent = m.text || ''; d.appendChild(b); if (collapseEnabled && m.text && m.text.length > 900) collapse(b, m.text, m.id); }
+    if (m.approval && m.approval.options?.length) { d.appendChild(renderApproval(m)); }
+    if (m.attachments?.length) { const box = document.createElement('div'); box.className = 'atts'; box.style.display = 'flex'; box.style.flexWrap = 'wrap'; for (const a of m.attachments) box.appendChild(renderAttachment(a)); d.appendChild(box); }
+    return d;
+  }
+  // Long messages (summaries, pasted reports) show their first lines with an expand toggle. The transcript is
+  // re-rendered on every poll/SSE update, so the expanded state lives outside the DOM (keyed by message id).
+  const LONG_HEAD = 600;
+  const expanded = new Set();
+  function collapse(bubble, text, id, richBody) {
+    let cut = text.lastIndexOf('\n', LONG_HEAD); if (cut < LONG_HEAD * 0.6) cut = LONG_HEAD;
+    const head = text.slice(0, cut).trimEnd() + '\n';
+    const more = document.createElement('a'); more.href = '#'; more.className = 'more';
+    const paint = (open) => {
+      if (richBody) richBody.classList.toggle('clamp', !open);
+      else bubble.textContent = open ? text : head;
+      bubble.appendChild(more); more.textContent = open ? '收起' : '展开全部（' + text.length + ' 字）';
+      if (open) expanded.add(id); else expanded.delete(id);
+    };
+    more.onclick = (ev) => { ev.preventDefault(); paint(!expanded.has(id)); };
+    paint(expanded.has(id));
+  }
+  let collapseEnabled = localStorage.getItem(LS.collapse) === '1';
+  const collapseToggle = $('#collapseToggle');
+  const paintCollapseToggle = () => {
+    const state = collapseEnabled ? '开启' : '关闭（默认展开）';
+    collapseToggle.setAttribute('aria-pressed', String(collapseEnabled));
+    collapseToggle.setAttribute('aria-label', collapseEnabled ? '关闭长消息折叠' : '启用长消息折叠');
+    collapseToggle.title = '长消息折叠：' + state;
+  };
+  paintCollapseToggle();
+  collapseToggle.onclick = () => {
+    collapseEnabled = !collapseEnabled;
+    localStorage.setItem(LS.collapse, collapseEnabled ? '1' : '0');
+    if (collapseEnabled) expanded.clear();
+    paintCollapseToggle();
+    if (selected) { tx.__key = ''; renderTx(); }
+  };
+  // A question the agent put to the user: hark "ask" rows (a permission gate) and muse choices (quick replies). Clicking
+  // asks the hub to click the page's button; answered ones show what was picked.
+  const decided = new Set();
+  function renderApproval(m) {
+    const a = m.approval; const box = document.createElement('div'); box.className = 'approval' + (a.kind === 'choice' ? ' choice' : '');
+    if (a.summary && a.summary.trim() !== (m.text || '').trim()) { const t = document.createElement('div'); t.className = 'q'; t.textContent = a.summary; box.appendChild(t); }
+    const btns = document.createElement('div'); btns.className = 'opts';
+    const done = !!a.selected || decided.has(a.messageId);
+    for (const o of a.options) {
+      const b = document.createElement('button');
+      b.className = 'ghost sm' + (/\b(deny|decline|reject|no)\b|拒绝|不同意|否决/i.test(o) ? ' deny' : '') + (o === a.selected ? ' picked' : '');
+      b.textContent = o; b.disabled = done;
+      b.onclick = async (ev) => { ev.preventDefault(); b.disabled = true; try { await api('POST', '/api/session/decide', { ...selected, messageId: a.messageId, option: o }); decided.add(a.messageId); toast('已选择「' + o + '」'); readTx(); } catch (e) { b.disabled = false; toast('操作失败：' + e.message, 'error'); } };
+      btns.appendChild(b);
+    }
+    box.appendChild(btns);
+    if (a.selected) { const x = document.createElement('div'); x.className = 'sel'; x.textContent = '已选：' + a.selected; box.appendChild(x); }
+    return box;
+  }
+  // Attachments: plain links open directly; files/cards are fetched through the hub (page-authenticated) as preview/download.
+  function renderAttachment(a) {
+    const s = document.createElement('span'); s.className = 'att';
+    const icon = a.kind === 'image' ? '🖼 ' : '📄 ';
+    const label = a.kind === 'image' && a.href ? '' : a.name;
+    if (a.kind === 'image' && a.href) { const img = document.createElement('img'); img.src = a.href; img.style.maxHeight = '160px'; img.style.borderRadius = '10px'; img.alt = a.name; s.appendChild(img); }
+    else if (a.kind === 'link' && a.href) {
+      const mark = document.createElement('span'); mark.className = 'nm'; mark.textContent = '🔗'; mark.setAttribute('aria-hidden', 'true');
+      const l = document.createElement('a'); l.className = 'url-link'; l.href = a.href; l.target = '_blank'; l.rel = 'noopener noreferrer'; l.textContent = a.href; l.title = a.href;
+      s.append(mark, l);
+    } else { const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = icon + label; nm.title = a.name; s.appendChild(nm); }
+    if (a.kind !== 'link' && selected) {
+      const q = '?site=' + encodeURIComponent(selected.site) + '&name=' + encodeURIComponent(selected.name) + '&file=' + encodeURIComponent(a.name);
+      const dl = document.createElement('a'); dl.href = '#'; dl.textContent = '下载'; dl.title = '通过浏览器会话下载后由 Hub 转发'; dl.onclick = (ev) => { ev.preventDefault(); fetchAttachment(q, a.name, false); }; s.appendChild(dl);
+      if (/\.(pdf|png|jpe?g|gif|webp|svg|txt|md|csv)$/i.test(a.name)) { const pv = document.createElement('a'); pv.href = '#'; pv.textContent = '预览'; pv.onclick = (ev) => { ev.preventDefault(); fetchAttachment(q, a.name, true); }; s.appendChild(document.createTextNode(' ')); s.appendChild(pv); }
+    }
+    return s;
+  }
+  // The API needs the bearer token, so a plain <a href> cannot be used: fetch with the header, then hand the
+  // blob to the browser as a download (or open it for preview).
+  async function fetchAttachment(q, fileName, inline) {
+    toast(inline ? '正在获取…' : '正在下载…');
+    try {
+      const r = await fetch('/api/attachment' + q, { headers: { authorization: 'Bearer ' + TOKEN } });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || ('HTTP ' + r.status)); }
+      const blob = await r.blob(); const url = URL.createObjectURL(blob);
+      if (inline) window.open(url, '_blank'); else { const a = document.createElement('a'); a.href = url; a.download = fileName; document.body.appendChild(a); a.click(); a.remove(); }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) { toast('获取失败：' + e.message); }
+  }
+  function mergeTx(messages) {
+    // The page window is the source of truth. Keep cached messages that fall before the window (older history
+    // we loaded earlier) and after it (not yet rendered by the page); replace overlapping ones with fresh copies.
+    // Overlap by id, or by a fuzzy key when the hub's rendering of a message changed (e.g. a summary card whose
+    // parsed text was improved): same role/time/attachments and the same FULL text count as the same message.
+    // Never truncate the text here: two different messages sharing a 50-char prefix (same minute) are distinct.
+    const fkey = (m) => m.role + '|' + m.date + '|' + m.time + '|' + (m.attachments || []).map((a) => a.name).join(',') + '|' + (m.text || '');
+    const freshIds = new Map(messages.map((m, i) => [m.id, i]));
+    const freshKeys = new Map(messages.map((m, i) => [fkey(m), i]));
+    let first = -1, last = -1;
+    tx.messages.forEach((m, ci) => { const fi = freshIds.has(m.id) ? freshIds.get(m.id) : freshKeys.get(fkey(m)); if (fi !== undefined) { if (first < 0) first = ci; last = ci; } });
+    if (first < 0) {
+      // No overlap: decide by content — if the page's last message is newer than our last cached one, append.
+      tx.messages = messages.length && tx.messages.length && !tx.loading ? [...tx.messages, ...messages] : (tx.loading ? [...messages, ...tx.messages] : messages);
+    } else {
+      // The page is the source of truth: what the page shows replaces the overlap AND anything we cached after it
+      // (a cached tail would be a stale rendering of messages the page has since re-rendered or dropped).
+      tx.messages = [...tx.messages.slice(0, first), ...messages];
+    }
+    // Optimistic copies of our own sends (local: true) vanish once the page shows the real message.
+    tx.messages = tx.messages.filter((m) => !m.local || !messages.some((f) => isOurSend(f, m.text || (m.attachments || []).map((x) => x.name).join(' '))));
+    // de-dup keeping first occurrence
+    const seen = new Set(); tx.messages = tx.messages.filter((m) => (seen.has(m.id) || seen.has(fkey(m)) ? false : (seen.add(m.id), seen.add(fkey(m)), true))).slice(-400);
+  }
+  function showOverview() {
+    selected = null;
+    localStorage.removeItem(LS.chat);
+    document.body.classList.remove('show-tx');
+    $('.col.tx').classList.add('home');
+    $('#taskTitle').textContent = '会话概览'; $('#taskTitle').title = '';
+    $('#taskUrl').textContent = $('#taskUrl').title = $('#taskIm').textContent = '';
+    renderTasks();
+  }
+  $('#goHome').onclick = showOverview;
+  async function selectTask(t) {
+    restoreTask = null;
+    $('.col.tx').classList.remove('home');
+    selected = t; localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); renderTasks();
+    const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true };
+    renderTx();
+    const me = selected, myTx = tx;
+    // Selecting a task drives the site's tab to it (navigates the existing tab, never opens a new one).
+    try {
+      // The open response already carries the transcript: no second read needed unless a reply is awaited.
+      // No messages held for this task yet (new cache): the hub must not answer "unchanged" with an empty list.
+      const r = await api('POST', '/api/session/open', { ...t, full: !myTx.messages.length });
+      if (selected === me && tx === myTx && r && !r.superseded && r.showing && Array.isArray(r.messages) && !r.unchanged) {
+        mergeTx(r.messages); myTx.showing = true; myTx.url = r.url || myTx.url; myTx.activity = r.activity || null; myTx.hasMoreOlder = myTx.hasMoreOlder || r.hasMoreOlder; cachePut(me);
+      }
+    } catch (e) { if (selected === me) toast(e.message); }
+    if (selected !== me || tx !== myTx) return;
+    myTx.opening = false; renderTx();
+    if (awaiting.has(chatKeyOf(me))) await readTx();
+  }
+  async function readTx() {
+    if (!selected || tx.opening || tx.reading) return; tx.reading = true;
+    // The read is for the task selected *now*; the user may switch tasks while it is in flight (a read can take
+    // seconds when the page has to navigate) — a late result must not land in another task's transcript.
+    const me = selected, myTx = tx;
+    try {
+      const r = await api('POST', '/api/session/read', { ...me, full: !myTx.messages.length });
+      if (selected !== me || tx !== myTx) return;
+      tx.showing = r.showing; tx.url = r.url || tx.url;
+      tx.activity = r.showing ? r.activity || null : null;
+      if (r.unchanged) { clearAwaited(me, myTx); renderTx(); return; }
+      if (r.showing) { mergeTx(r.messages); tx.hasMoreOlder = tx.hasMoreOlder || r.hasMoreOlder; cachePut(me); }
+      { const aw = awaiting.get(chatKeyOf(me)); const step = tx.activity && tx.activity.text; if (aw && step && aw.steps[aw.steps.length - 1] !== step) { aw.steps.push(step); if (aw.steps.length > 8) aw.steps.shift(); } }
+      clearAwaited(me, myTx);
+      renderTx();
+    } catch (e) { /* transient */ }
+    finally { myTx.reading = false; }
+  }
+  // A send is answered once the transcript shows our text followed by an assistant message (text or a card), or
+  // after AWAIT_MAX_MS. Shared by the fresh-read and the unchanged-read paths so a stuck "等待回复…" cannot outlive the reply.
+  function clearAwaited(me, myTx) {
+    const aw = awaiting.get(chatKeyOf(me));
+    if (!aw) return;
+    let ui = -1;
+    myTx.messages.forEach((m, i) => { if (ui < 0 && isOurSend(m, aw.text)) ui = i; });
+    const answered = ui >= 0 && myTx.messages.slice(ui + 1).some((m) => m.role === 'assistant' && ((m.text && m.text.trim()) || m.attachments?.length));
+    if (answered || Date.now() - aw.at > AWAIT_MAX_MS) awaiting.delete(chatKeyOf(me));
+  }
+  async function loadOlder() {
+    if (!selected || tx.opening || tx.loading) return; tx.loading = true; renderTx();
+    const me = selected, myTx = tx;
+    try {
+      const r = await api('POST', '/api/session/older', me);
+      if (selected !== me || tx !== myTx) return;
+      tx.showing = r.showing; mergeTx(r.messages); tx.hasMoreOlder = r.hasMoreOlder; cachePut(me);
+    }
+    catch (e) { toast('加载更早消息失败：' + e.message); }
+    finally { myTx.loading = false; if (tx === myTx) renderTx(); }
+  }
+  const toast = (m, kind) => { const d = document.createElement('div'); d.className = 'banner' + (kind === 'error' ? ' error' : ''); d.textContent = m; $('#notices').prepend(d); setTimeout(() => d.remove(), kind === 'error' ? 12000 : 4000); };
+  convEl.addEventListener('scroll', () => {
+    if (!selected) return;
+    tx.stick = convEl.scrollTop + convEl.clientHeight >= convEl.scrollHeight - 40;
+    if (convEl.scrollTop < 40 && tx.hasMoreOlder && !tx.loading) loadOlder();
+  });
+  $('#backToList').onclick = () => document.body.classList.remove('show-tx');
+  // Mobile: keep the column height tied to the visible viewport (iOS Safari shrinks it when the keyboard opens).
+  if (window.visualViewport) {
+    const vv = () => document.documentElement.style.setProperty('--vvh', Math.round(window.visualViewport.height) + 'px');
+    window.visualViewport.addEventListener('resize', vv); window.visualViewport.addEventListener('scroll', vv); vv();
+  }
+  let pending = [];
+  const renderPending = () => { const box = $('#pending'); box.innerHTML = ''; box.style.display = pending.length ? 'flex' : 'none'; pending.forEach((f, i) => { const c = document.createElement('span'); c.className = 'chip'; c.textContent = '📄 ' + f.name + ' (' + fmtSize(f.size) + ')'; const x = document.createElement('a'); x.href = '#'; x.textContent = '×'; x.title = '移除'; x.onclick = (ev) => { ev.preventDefault(); pending.splice(i, 1); renderPending(); }; c.appendChild(x); box.appendChild(c); }); };
+  const outText = $('#outText'), sendBtn = $('#sendBtn');
+  const updateComposer = () => { outText.style.height = 'auto'; outText.style.height = Math.min(outText.scrollHeight, 192) + 'px'; sendBtn.hidden = !(outText.value.trim() || pending.length); };
+  outText.addEventListener('input', updateComposer);
+  $('#attachBtn').onclick = () => $('#fileInput').click();
+  $('#fileInput').onchange = () => { for (const f of $('#fileInput').files) pending.push(f); $('#fileInput').value = ''; renderPending(); updateComposer(); };
+  const send = async () => {
+    const t = $('#outText').value.trim(); if ((!t && !pending.length) || !selected) return;
+    const target = selected;
+    const files = pending; pending = []; renderPending(); outText.value = ''; outText.style.height = 'auto'; sendBtn.hidden = true; tx.stick = true;
+    try {
+      if (!files.length) await api('POST', '/api/session/send', { ...selected, text: t });
+      else { const fd = new FormData(); fd.append('ref', JSON.stringify(selected)); fd.append('text', t); for (const f of files) fd.append('file', f, f.name); toast('正在上传 ' + files.length + ' 个文件…'); await apiForm('/api/session/send', fd); }
+      // Show our message right away; the page's copy replaces it on the next read. Poll until the reply lands.
+      awaiting.set(chatKeyOf(target), { text: t || files.map((f) => f.name).join(' '), at: Date.now(), steps: [] });
+      if (selected !== target) return;
+      tx.messages.push({ id: 'local-' + Date.now(), role: 'user', text: t, time: '', date: '', local: true, attachments: files.map((f) => ({ name: f.name, kind: 'file' })) });
+      tx.showing = true;
+      renderTx();
+    } catch (e) { toast('发送失败：' + e.message); }
+  };
+  $('#sendBtn').onclick = send;
+  outText.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); if (!sendBtn.hidden) send(); } });
+  // Transcript polling: every 3s while a reply is awaited, otherwise every 5s while the conversation tab is shown.
+  let lastPoll = 0;
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadStatus(); if (selected) readTx(); } });
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if (!selected || !document.querySelector('#tab-debug.active')) return;
+    const every = awaiting.has(chatKeyOf(selected)) ? 3000 : 5000;
+    if (Date.now() - lastPoll >= every) { lastPoll = Date.now(); readTx(); }
+  }, 1000);
+
+
+  // ---- status ----
+  async function loadStatus() {
+    if (DENIED) return;
+    try {
+      const s = await api('GET', '/api/status'); status = s;
+      $('#hdot').className = 'dot ' + (s.relay?.connected ? 'ok' : 'err');
+      $('#runtime').textContent = (s.relay?.connected ? '已连接' : '未连接') + ' · ' + ago(s.uptimeSec);
+      setText($('#cfgpath'), s.configPath);
+      const r = s.relay || {};
+      setHtml($('#relay'), esc(`${r.connected ? '已连接' : '未连接'} · ${r.relay?.endpoint ?? '-'} · 扩展 ${r.extension?.version ?? '-'} · 浏览器 ${r.extension?.browserConnected ? (r.extension.browsers || []).map((b) => (typeof b === 'string' ? b : b.id || b.name || JSON.stringify(b))).join(', ') : '-'}`) + (r.error ? `<div style="color:var(--err)">${esc(r.error)}</div>` : ''));
+      setHtml($('#channels tbody'), (s.channels || []).map((c) => `<tr><td>${esc(c.id)}</td><td><span class="pill ${esc(c.state)}">${esc(c.state)}</span></td><td class="mono">${esc(c.detail || '')}</td><td>${c.since ? hm(c.since) : ''}</td></tr>`).join('') || '<tr><td colspan=4 class="hint">尚无启用的渠道（在「配置」页填好飞书 / 钉钉凭据并重载后出现）</td></tr>');
+      const tbs = Array.isArray(s.tabs) ? s.tabs : [];
+      { const siteIds = new Set((s.sites || []).map((x) => x.tab)); const optLabel = (t) => [t.keepVisible ? '常显' : '', t.keepOpen ? '常开' : '', t.lent ? '借出中' : ''].filter(Boolean).join(' · ') || '—';
+        const tabsChanged = setHtml($('#tabs tbody'), tbs.map((t) => { const id = String(t.id || t.tab || ''); const site = siteIds.has(id); const isConsole = String(t.url || '').startsWith(location.origin);
+          return `<tr class="${site ? 'site' : ''}"><td class="mono">${site ? '<span class="tag im" title="Hub 管理的站点标签页">站点</span> ' : ''}${esc(id)}</td><td class="mono">${esc(t.group || '—')}</td><td class="hint">${esc(optLabel(t))}</td><td class="mono url">${esc(String(t.url || '').replace(/^https?:\/\//, '').slice(0, 80))}${isConsole ? ' <span class="tag">控制台</span>' : ''}</td><td>${site ? '' : `<button class="ghost sm" data-close="${esc(id)}" title="在浏览器里关闭这个标签页">关闭</button>`}</td></tr>`; }).join('') || `<tr><td colspan=5 class="hint">${esc(s.tabs?.error || '无')}</td></tr>`);
+        if (tabsChanged) for (const b of document.querySelectorAll('#tabs button[data-close]')) b.onclick = async () => { b.disabled = true; try { await api('POST', '/api/tabs/close', { tab: Number(b.dataset.close) }); b.textContent = '已关闭'; loadStatus(); } catch (e) { b.disabled = false; b.textContent = '失败：' + e.message; } }; }
+      setHtml($('#bindings tbody'), (s.bindings || []).map((b) => `<tr><td class="mono">${esc(b.chatKey)}</td><td>${esc(b.binding.site)}</td><td>${esc(b.binding.task.name)}</td></tr>`).join('') || '<tr><td colspan=3 class="hint">尚无显式绑定</td></tr>');
+      setText($('#seen'), '默认任务：' + (s.defaultTask?.site || 'hark') + ':' + (s.defaultTask?.name || 'Main chat'));
+      { const n = s.notify; const sites = (n && n.sites) || {}; const el = $('#notify');
+        // Structure only when it changed; the relative "上次" times tick in place.
+        const nkey = JSON.stringify([!n, n && n.enabled, n && n.pollMs, Object.keys(sites).map((k) => [k, sites[k].taskId, sites[k].lastNotice])]);
+        if (el.__key !== nkey) { el.__key = nkey;
+          el.innerHTML = !n ? '<span class="hint">未启用</span>' : '<div class="hint">' + (n.enabled ? '空闲时每 ' + Math.round(n.pollMs / 1000) + 's 看一眼当前对话' : '已关闭') + '</div>' + Object.keys(sites).map((k) => '<div data-site="' + esc(k) + '">' + esc(k) + '：' + esc(sites[k].taskId || '（未观察）') + ' · 上次 <span class="rel"></span>' + (sites[k].lastNotice ? '<br>　' + esc(sites[k].lastNotice) : '') + '</div>').join(''); }
+        for (const k of Object.keys(sites)) { const rel = el.querySelector('[data-site="' + esc(k) + '"] .rel'); if (rel) rel.dataset.rel = sites[k].lastPollAt ? String(Date.parse(sites[k].lastPollAt)) : ''; } }
+      // IM tags on task rows come from status.bindings: re-render the sidebar only when they changed.
+      const bkey = JSON.stringify(s.bindings || []);
+      if (bkey !== lastBindingsKey) { lastBindingsKey = bkey; renderTasks(); if (selected) $('#taskIm').textContent = imBindingsOf(selected).length ? 'IM：' + imBindingsOf(selected).join(', ') : ''; }
+      const ckey = JSON.stringify([s.sites, s.current || {}, s.blocked || {}, s.activity || {}]);
+      if (ckey !== lastCurrentKey) { lastCurrentKey = ckey; renderTasks(); }
+    } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; }
+  }
+  setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 5000); loadStatus();
+  setInterval(() => { for (const el of document.querySelectorAll('#notify .rel')) el.textContent = el.dataset.rel ? ago(Math.max(0, (Date.now() - Number(el.dataset.rel)) / 1000)) + '前' : '-'; }, 1000);
+  $('#uptime').onclick = () => document.querySelector('nav button[data-tab="status"]').click();
+
+  // ---- SSE: logs, traces (top tabs), live replies for the selected task ----
+  const traceEl = $('#traces'), logEl = $('#logs');
+  $('#clearLogs').onclick = () => { logEl.innerHTML = ''; }; $('#clearTraces').onclick = () => { traceEl.innerHTML = ''; };
+  // Task list visibility (desktop): persisted; on phones the list and the conversation are exclusive anyway.
+  const setListHidden = (hide) => { document.body.classList.toggle('hide-list', !!hide); localStorage.setItem('agent_bridge_hidelist', hide ? '1' : '0'); $('#toggleList').title = hide ? '显示会话列表' : '隐藏会话列表'; };
+  setListHidden(localStorage.getItem('agent_bridge_hidelist') === '1');
+  $('#toggleList').onclick = () => setListHidden(!document.body.classList.contains('hide-list'));
+  function addTrace(e) {
+    const key = selected ? chatKeyOf(selected) : '';
+    // Traces caused by a send carry its chatKey; the console's own reads/status carry none and are always shown.
+    if (key && e.chatKey && e.chatKey !== key) return;
+    const d = document.createElement('div'); d.className = 'trace';
+    d.innerHTML = `<span class="t">${hm(e.ts)}</span><span title="${esc(e.chatKey || '')}">${esc(e.tool)}</span><span class="t args" title="${esc(e.args)}">${esc(e.args.slice(0, 110))}${e.error ? ` <span class="bad">${esc(e.error.slice(0, 80))}</span>` : ''}</span><span class="${e.ok ? 'ok' : 'bad'}">${e.ms}ms</span>`;
+    traceEl.appendChild(d); while (traceEl.children.length > 300) traceEl.firstChild.remove(); stick(traceEl);
+  }
+  function addLog(e) { const d = document.createElement('div'); d.className = e.level; d.textContent = hm(e.ts) + ' ' + e.message; logEl.appendChild(d); while (logEl.children.length > 300) logEl.firstChild.remove(); stick(logEl); }
+  // Browser notifications (only while this page is in the background): permission is asked for on demand.
+  const notifyBrowser = (text) => { try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification('agent-bridge', { body: text.replace(/\s+/g, ' ').slice(0, 300) }); } catch {} };
+  { const b = $('#notifyBtn');
+    if (!('Notification' in window) || !Notification.requestPermission) b.style.display = 'none';
+    else {
+      const paint = () => { const on = Notification.permission === 'granted'; b.classList.toggle('on', on); b.title = on ? '浏览器通知已开启（页面在后台时弹系统通知）' : '开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知'; };
+      paint();
+      b.onclick = async () => {
+        if (Notification.permission === 'granted') { toast('浏览器通知已开启；要关闭请在地址栏的站点设置里撤销权限'); return; }
+        const p = await Notification.requestPermission();
+        paint();
+        toast(p === 'granted' ? '已开启浏览器通知：页面在后台时弹系统通知' : '没有拿到授权，浏览器通知未开启', p === 'granted' ? undefined : 'error');
+      };
+    }
+  }
+  let es;
+  // The event stream opens with a replay of recent hub history (for the 诊断 panes). Only events that happen after
+  // this page loaded may raise notices; replayed ones just fill the log pane, otherwise every refresh re-toasts old
+  // errors and replies as if they were new.
+  let live = false;
+  const connect = () => {
+    es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+    es.addEventListener('log', (ev) => {
+      const e = JSON.parse(ev.data);
+      addLog(e);
+      if (live && e.level === 'error') toast(e.message, 'error');
+    });
+    es.addEventListener('trace', (ev) => addTrace(JSON.parse(ev.data)));
+    es.addEventListener('reply', (ev) => {
+      const e = JSON.parse(ev.data);
+      if (!live) { addLog({ ts: e.ts, level: e.channel === 'notify' ? (e.text.startsWith('⚠️') ? 'error' : e.text.startsWith('🔔') ? 'warn' : 'info') : 'info', message: e.text }); return; }
+      if (e.channel === 'notify') {
+        // A proactive notice: new reply while nobody waited, a question, a blocked composer.
+        const mine = selected && e.chatKey === chatKeyOf(selected);
+        const kind = e.text.startsWith('⚠️') ? 'error' : e.text.startsWith('🔔') ? 'warn' : 'info';
+        addLog({ ts: e.ts, level: kind, message: e.text });
+        // The page already shows it when this chat is open and visible; otherwise toast + browser notification.
+        if (!(mine && !document.hidden && convEl.clientHeight > 0)) { toast(e.text.slice(0, 400), kind === 'info' ? undefined : kind); notifyBrowser(e.text); }
+        if (mine) readTx();
+        return;
+      }
+      if (e.text && e.text.startsWith('⚠️')) { toast(e.text, 'error'); addLog({ ts: e.ts, level: 'error', message: e.text }); }
+      if (selected && e.chatKey === chatKeyOf(selected)) readTx();
+    });
+    es.addEventListener('inbound', (ev) => { if (live) addLog(JSON.parse(ev.data)); });
+    // The hub writes a "live" event after the replay; everything before it is history, everything after it is news.
+    es.addEventListener('live', () => { live = true; });
+    es.onerror = () => { es.close(); live = false; setTimeout(connect, 3000); };
+  };
+  connect();
+
+
+  // ---- config ----
+  const FIELDS = [
+    ['defaultTask.site', '默认站点', 'select', siteKeys()],
+    ['defaultTask.name', '默认任务名', 'text'],
+    ['tracker.pollMs', '轮询间隔 ms', 'number'],
+    ['tracker.quietPolls', '完成判定静默次数', 'number'],
+    ['tracker.timeoutMs', '最长等待 ms', 'number'],
+    ['web.port', '控制台端口', 'number'],
+    ['channels.console.enabled', '启用控制台(CLI)通道', 'checkbox'],
+    ['channels.feishu.enabled', '启用飞书', 'checkbox'],
+    ['channels.feishu.appId', '飞书 App ID', 'text'],
+    ['channels.feishu.appSecret', '飞书 App Secret', 'password'],
+    ['channels.feishu.allow', '飞书白名单（逗号分隔）', 'text'],
+    ['channels.dingtalk.enabled', '启用钉钉', 'checkbox'],
+    ['channels.dingtalk.clientId', '钉钉 AppKey', 'text'],
+    ['channels.dingtalk.clientSecret', '钉钉 AppSecret', 'password'],
+    ['channels.dingtalk.allow', '钉钉白名单（逗号分隔）', 'text'],
+  ];
+  let cfg = null;
+  const get = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
+  const set = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); let t = o; for (const k of ks) { if (t[k] == null || typeof t[k] !== 'object') t[k] = {}; t = t[k]; } t[last] = v; };
+  function renderForm() {
+    const f = $('#cfgform'); f.innerHTML = '';
+    for (const [path, label, type, opts] of FIELDS) {
+      const v = get(cfg, path);
+      const l = document.createElement('label'); l.textContent = label; l.htmlFor = 'f_' + path;
+      if (type === 'select') { const s = document.createElement('select'); s.id = 'f_' + path; for (const o of (typeof opts === 'function' ? opts() : opts)) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === v) op.selected = true; s.appendChild(op); } f.append(l, s); continue; }
+      const i = document.createElement('input'); i.id = 'f_' + path;
+      if (type === 'checkbox') { i.type = 'checkbox'; i.checked = !!v; f.append(l, i); continue; }
+      i.type = type === 'number' ? 'number' : 'text'; i.autocomplete = 'off';
+      i.value = type === 'password' ? (v ? '********' + String(v).slice(-4) : '') : (Array.isArray(v) ? v.join(', ') : (v ?? ''));
+      f.append(l, i);
+    }
+    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = '提示：飞书/钉钉密钥也可以不改这里，用环境变量 FEISHU_APP_ID / FEISHU_APP_SECRET / DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。保存会写回 config.yaml 并保留未修改的其它字段。';
+    f.appendChild(note);
+  }
+  function collect() { const next = JSON.parse(JSON.stringify(cfg)); for (const [path, , type] of FIELDS) { const el = document.getElementById('f_' + path); if (!el) continue; let v; if (type === 'checkbox') v = el.checked; else if (type === 'number') v = Number(el.value); else if (path.endsWith('.allow')) v = el.value.split(/[,，]\s*/).filter(Boolean); else v = el.value; set(next, path, v); } return next; }
+  async function loadConfig() { try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
+  async function save(reload) { try { const next = collect(); const r = await api('PUT', '/api/config', next); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = '已保存到 ' + r.path; if (reload) { const rr = await api('POST', '/api/channels/reload'); $('#cfgmsg').textContent += ' · 渠道已重载：' + rr.channels.map((c) => c.id + '(' + c.state + ')').join(', '); } loadStatus(); } catch (e) { $('#cfgmsg').textContent = '保存失败：' + e.message; } }
+  $('#saveBtn').onclick = () => save(false);
+  $('#saveReloadBtn').onclick = () => save(true);
+  $('#reloadBtn').onclick = async () => { try { const rr = await api('POST', '/api/channels/reload'); $('#cfgmsg').textContent = '渠道已重载：' + rr.channels.map((c) => c.id + '(' + c.state + ')').join(', '); loadStatus(); } catch (e) { $('#cfgmsg').textContent = '重载失败：' + e.message; } };
+  loadConfig();
+})();
+</script>
+</body>
+</html>
