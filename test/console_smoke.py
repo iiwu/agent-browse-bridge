@@ -78,7 +78,7 @@ def main() -> int:
         try:
             page = browser.new_page(viewport={"width": 1320, "height": 800})
             page.set_default_timeout(8000)
-            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("pageerror", lambda e: errors.append(str(e) + " @ " + " <- ".join(l.strip()[:120] for l in (getattr(e, "stack", "") or "").split("\n")[1:4])))
             use_live = bool(TOKEN) and live_hub()
             if use_live:
                 page.goto(f"{BASE}/#token={TOKEN}", wait_until="domcontentloaded")
@@ -123,8 +123,11 @@ def main() -> int:
             for tab in ("status", "config", "debug"):
                 page.click(f'nav [data-tab="{tab}"]')
                 assert page.locator(f"#tab-{tab}").is_visible(), f"tab {tab} did not become visible"
+            page.wait_for_timeout(300)  # let a late page error surface before judging
+            if errors:
+                raise AssertionError(f"page error(s): {errors}")
             print(f"console ok: {groups} groups, {items} items, first list in {first} ms, errors: {errors}")
-            return 1 if errors else 0
+            return 0
         finally:
             browser.close()
 

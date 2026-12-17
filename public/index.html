@@ -886,6 +886,9 @@
     } catch (e) { toast('获取失败：' + e.message); }
   }
   function mergeTx(messages) {
+    // Shape guard: a reply or a localStorage cache that is not an array must never reach the filters below.
+    if (!Array.isArray(messages)) messages = [];
+    if (!Array.isArray(tx.messages)) tx.messages = [];
     // The page window is the source of truth. Keep cached messages that fall before the window (older history
     // we loaded earlier) and after it (not yet rendered by the page); replace overlapping ones with fresh copies.
     // Overlap by id, or by a fuzzy key when the hub's rendering of a message changed (e.g. a summary card whose
