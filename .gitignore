@@ -20,3 +20,7 @@ Thumbs.db
 
 # Local agent/MCP wiring (holds the bearer token)
 .pi/
+
+# Python
+__pycache__/
+*.pyc

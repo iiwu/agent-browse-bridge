@@ -3,12 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "description": "Feishu/DingTalk -> hark.com / muse.ai bridge (no-LLM hub; browser control via OpenCode Browse relay)",
+  "//": "npm test = typecheck + console page-script syntax + logic tests + Playwright console smoke (pip install playwright)",
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "tsx src/index.ts",
     "console": "tsx src/index.ts --channel console",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs"
   },
   "dependencies": {
     "js-yaml": "^4.1.0",
