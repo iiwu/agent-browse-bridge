@@ -7,6 +7,7 @@
  *  - innerText is 0 on this site; use textContent.
  */
 import { refOf, sleep, tabHung, waitComposer } from '../browse.js';
+import { pages } from './pages.js';
 import { RICH, cleanText, directLinks, hashId, parseDisplayTime, type Activity, type AdapterContext, type ApprovalRequest, type DownloadedFile, type PageState, type SiteAdapter, type SiteId, type Task, type Transcript, type TranscriptMessage } from './types.js';
 
 const HOME = 'https://muse.ai/';
@@ -17,61 +18,7 @@ const HOME = 'https://muse.ai/';
  * the user's message. Afterwards every button is disabled and the chosen one carries data-selected="true".
  * Inlined into page evals.
  */
-const CHOICES = `
-  const isChoice = (b) => b.tagName === 'BUTTON' && !b.getAttribute('aria-label') && /(^|\\s)rounded-10(\\s|$)/.test(b.className || '') && /(^|\\s)w-full(\\s|$)/.test(b.className || '') && /items-stretch/.test(b.parentElement ? b.parentElement.className : '');
-  const choiceInfo = (group) => {
-    const btns = [...group.querySelectorAll('button')].filter(isChoice);
-    if (!btns.length) return null;
-    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-    const options = btns.map((b) => norm(b.textContent));
-    const picked = btns.find((b) => b.getAttribute('data-selected') === 'true');
-    const pending = !picked && btns.every((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
-    return { messageId: group.getAttribute('data-message-id') || '', options, selected: picked ? norm(picked.textContent) : undefined, pending };
-  };
-  // History-loaded bubbles carry a screen-reader copy ("Assistant message: <text>" in .sr-only) and may hold nothing
-  // else: take the visible text, else that copy without its label.
-  const textOf = (group) => {
-    const w = document.createTreeWalker(group, NodeFilter.SHOW_TEXT);
-    let vis = '';
-    let sr = '';
-    let n;
-    while ((n = w.nextNode())) {
-      const p = n.parentElement;
-      if (!p) continue;
-      // Delivery captions under a user bubble ("Still sending", "Sent", "Failed") are status, not message text.
-      if (p.closest('.text-caption-1')) continue;
-      if (p.closest('.sr-only')) sr += n.nodeValue; else vis += n.nodeValue;
-    }
-    const clean = (x) => x.replace(/\\s+/g, ' ').trim();
-    return clean(vis) || clean(sr).replace(/(Assistant|User) message: /g, '');
-  };
-  const bubbleText = (group) => {
-    const clone = group.cloneNode(true);
-    for (const c of clone.querySelectorAll('[data-testid^="hatch-chat-file-card-"], button[aria-label], button')) c.remove();
-    return textOf(clone);
-  };
-  const messageRows = () => {
-    const log = document.querySelector('[role="log"]');
-    const all = log ? [...log.children] : [];
-    const hasRoles = all.some((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant');
-    return all.filter((k) => {
-      if (/text-center/.test(k.className || '')) return false;
-      const tid = k.getAttribute('data-testid') || '';
-      if (tid === 'hatch-chat-typing-indicator' || tid === 'chat-pagination-spinner-slot') return false;
-      const r = k.getAttribute('data-message-role');
-      return hasRoles ? (r === 'user' || r === 'assistant') : true;
-    });
-  };
-  const lastBubble = () => {
-    const kids = messageRows();
-    return kids[kids.length - 1] || null;
-  };
-  const openChoice = () => {
-    const last = lastBubble();
-    const info = last && last.getAttribute('data-message-role') === 'assistant' ? choiceInfo(last) : null;
-    if (!info || !info.pending) return null;
-    return { messageId: info.messageId, summary: bubbleText(last).slice(0, 1500), options: info.options, kind: 'choice', yesOption: info.options[0], noOption: info.options[info.options.length - 1] };
-  };`;
+const CHOICES = pages.raw('_shared/_choices');
 
 /**
  * Injected into the page's main world (through a <script> element). When an element #ab-dl[data-state=armed]
@@ -143,6 +90,8 @@ export class MuseAdapter implements SiteAdapter {
     this.site = site;
   }
 
+  /** In-page script from page/<family>/, placeholders bound to JS literals (see adapters/pages.ts). */
+  private page(id: string, vars?: Record<string, unknown>): string { return pages.render(id, vars); }
   private get browse() {
     return this.ctx.browse;
   }
@@ -179,25 +128,7 @@ export class MuseAdapter implements SiteAdapter {
     const raw = String(
       await this.browse.eval(
         this.tabId,
-        `(() => {
-          ${CHOICES}
-          const typing = !!document.querySelector('[data-testid="hatch-chat-typing-indicator"]');
-          const stop = [...document.querySelectorAll('button')].some((b) => /^(stop|cancel)/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
-          const st = [...document.querySelectorAll('[role="status"]')].filter((e) => e.getAttribute('data-hatch-connection-status-announcer') !== 'true').map((e) => e.textContent.replace(/\\s+/g, ' ').trim()).filter((t) => t && !/^loading (side chats|options|attachment|formatted message)/i.test(t));
-          let blocked = '';
-          const ta = document.querySelector('textarea[aria-label="Message"]');
-          if (ta) {
-            const r = ta.getBoundingClientRect();
-            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-            if (top && top !== ta && !ta.contains(top) && !top.contains(ta)) {
-              const card = top.closest('[role="dialog"], [aria-modal="true"], [data-testid="hatch-typing-indicator"]') || top;
-              const t = (card.textContent || '').replace(/\\s+/g, ' ').trim();
-              if (/limit|upgrade|reset|quota|credit|out of|insufficient/i.test(t)) blocked = t.slice(0, 200);
-            }
-          }
-          const choosing = !typing && !stop && !!openChoice();
-          return JSON.stringify({ text: typing ? '正在输入' : choosing ? '等待你的选择' : (st.pop() || ''), busy: typing || stop, blocked, awaiting: choosing ? 'choice' : '' });
-        })()`,
+        this.page('muse/activity', { CHOICES: CHOICES }),
       ),
     );
     try {
@@ -238,17 +169,7 @@ export class MuseAdapter implements SiteAdapter {
     // Listing also works on a read-only thread. Its missing composer must not trigger a reload or navigation.
     await this.browse.ensureTab(this.tabOpts);
     await this.panelOutline();
-    const raw = String(await this.browse.eval(this.tabId, `(() => {
-      const panel = document.querySelector('[data-testid="hatch-side-chats-panel-content"]') || document;
-      const rows = [...panel.querySelectorAll('[data-testid="hatch-thread-row"]')].map(r => ({
-        title: (r.querySelector('[title]')?.getAttribute('title') || '').trim(),
-        active: r.getAttribute('aria-current') === 'page'
-      }));
-      const empty = [...panel.querySelectorAll('[data-slot="null-state"] h3, [data-slot="null-state"] [role="heading"]')]
-        .some(h => h.textContent.trim() === 'Start a side chat');
-      const filtered = !!panel.querySelector('input[type="search"]')?.value.trim();
-      return JSON.stringify({ url: location.href, rows, empty, filtered });
-    })()`));
+    const raw = String(await this.browse.eval(this.tabId, this.page('muse/list_tasks')));
     const { rows, url: curUrl, empty, filtered } = JSON.parse(raw.startsWith('"') ? JSON.parse(raw) : raw) as {
       url: string; rows: { title: string; active: boolean }[]; empty: boolean; filtered: boolean;
     };
@@ -332,18 +253,7 @@ export class MuseAdapter implements SiteAdapter {
     if (!ref) throw new Error(`muse: side chat "${task.name}" not found`);
     // The panel's own content wrapper overlaps the lower part of each row, so a trusted click on the ref is refused as
     // "covered"; open the row with a full pointer sequence dispatched at its top edge instead (same as the row menu).
-    const opened = String(await this.browse.eval(this.tabId, `(() => {
-      const { base, index } = ${JSON.stringify(this.nameParts(task.name))};
-      const title = (r) => { const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '').trim() : ''; };
-      const rows = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => title(r) === base);
-      const r = rows[index] || rows[0]; if (!r) return 'none';
-      r.scrollIntoView({ block: 'nearest' }); const b = r.getBoundingClientRect();
-      const x = b.left + 30, y = b.top + 2;
-      const o = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-      r.dispatchEvent(new PointerEvent('pointerdown', o)); r.dispatchEvent(new MouseEvent('mousedown', o));
-      const u = { ...o, buttons: 0 }; r.dispatchEvent(new PointerEvent('pointerup', u)); r.dispatchEvent(new MouseEvent('mouseup', u)); r.dispatchEvent(new MouseEvent('click', u));
-      return 'ok';
-    })()`));
+    const opened = String(await this.browse.eval(this.tabId, this.page('muse/open_side_chat', { nameParts_task_name: this.nameParts(task.name) })));
     if (opened !== 'ok') throw new Error(`muse: side chat "${task.name}" not found`);
     void ref;
     await this.waitFor(async () => /\/thread\//.test(await this.url()), 15_000);
@@ -458,47 +368,7 @@ export class MuseAdapter implements SiteAdapter {
     const raw = String(
       await this.browse.eval(
         this.tabId,
-        `(() => {
-          ${CHOICES}
-          ${RICH}
-          const log = document.querySelector('[role=log]');
-          if (!log) return JSON.stringify({ messages: [], error: 'transcript not found' });
-          const ACTIONS = new Set(['React', 'Reply', 'More options', 'Copy response', 'Copy', 'Edit', 'Retry', 'Stop generating', 'Stop']);
-          const __all = [...log.children];
-          const __hasRoles = __all.some((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant');
-          let time = ''; const msgs = [];
-          for (const el of __all) {
-            if (/text-center/.test(el.className || '')) { time = (el.textContent || '').replace(/\\s+/g, ' ').trim(); continue; }
-            // The typing indicator is a transient child of the log, not a message.
-            if (el.getAttribute('data-testid') === 'hatch-chat-typing-indicator') continue;
-            // Non-message slots (e.g. the pagination error box) carry no role once roles are in use.
-            if (__hasRoles && el.getAttribute('data-message-role') !== 'user' && el.getAttribute('data-message-role') !== 'assistant') continue;
-            // Role comes from the message group's data-message-role; older layouts only had a "You:" label on user bubbles.
-            const user = el.getAttribute('data-message-role') ? el.getAttribute('data-message-role') === 'user' : /(^|\s)You:/.test(el.textContent || '');
-            // Message text without the file cards (their name/preview text is not part of the message).
-            const clone = el.cloneNode(true);
-            for (const c of clone.querySelectorAll('[data-testid^="hatch-chat-file-card-"], button[aria-label], button')) c.remove();
-            let text = textOf(clone).replace(/^You:\\s*/, '');
-            // Rendered markdown (assistant replies): keep it as sanitized HTML so the console shows the formatting;
-            // the plain-text copy then keeps paragraph and list breaks instead of one run-on line.
-            let html = '';
-            if (!user) { const root = richRoot(el.querySelector('[class*="hatch-chat-groupable-bubble"]')); if (root) { const tmp = document.createElement('div'); tmp.innerHTML = root.innerHTML; html = sanitize(tmp); text = htmlToText(html); } }
-            // Choices the agent offered at the end of this reply: still open, or already answered (selected).
-            const info = el.getAttribute('data-message-role') === 'assistant' ? choiceInfo(el) : null;
-            const approval = info && info.messageId ? { messageId: info.messageId, summary: text.slice(0, 1500), options: info.options, selected: info.selected, kind: 'choice', yesOption: info.options[0], noOption: info.options[info.options.length - 1] } : undefined;
-            const attachments = [];
-            const seen = new Set();
-            const push = (a) => { if (a.name && !seen.has(a.name)) { seen.add(a.name); attachments.push(a); } };
-            for (const a of el.querySelectorAll('a[href]')) { const h = a.getAttribute('href') || ''; if (/^https?:/.test(h)) push({ name: (a.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 80) || h, kind: 'link', href: h }); }
-            // Agent file cards: [data-testid^=hatch-chat-file-card-<hex path>], name in a [title] span.
-            for (const c of el.querySelectorAll('[data-testid^="hatch-chat-file-card-"]')) { const t = c.querySelector('[title]'); push({ name: t ? t.getAttribute('title') : (c.textContent || '').trim().slice(-40), kind: 'card' }); }
-            // User upload cards: button[aria-label="<name>, <kind>"].
-            for (const b of el.querySelectorAll('button[aria-label]')) { const al = b.getAttribute('aria-label') || ''; const m = /^(.+),\\s*\\S+$/.exec(al); if (m && /hatch-chat-groupable-bubble/.test(b.className || '')) push({ name: m[1].trim(), kind: 'card' }); }
-            for (const img of el.querySelectorAll('img[src^="http"]')) push({ name: img.getAttribute('alt') || 'image', kind: 'image', href: img.getAttribute('src') });
-            msgs.push({ role: user ? 'user' : 'assistant', text, html, time, date: '', attachments, approval });
-          }
-          return JSON.stringify({ messages: msgs });
-        })()`,
+        this.page('muse/read_transcript', { CHOICES: CHOICES, RICH: RICH }),
       ),
     );
     let parsed: { messages?: Array<Omit<TranscriptMessage, 'id'>> };
@@ -681,48 +551,19 @@ export class MuseAdapter implements SiteAdapter {
     // that is on top. Pick a row that is both the wanted chat and not covered. For duplicate names the active row
     // (aria-current, after navigating to the thread URL) is authoritative; the recorded row index is a fallback.
     const parts = this.nameParts(task.name);
-    const marked = String(await this.browse.eval(this.tabId, `(() => {
-      const { base, index, ordinal } = ${JSON.stringify(parts)};
-      const title = (r) => { const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '').trim() : ''; };
-      const visible = (r) => { r.scrollIntoView({ block: 'nearest' }); const b = r.getBoundingClientRect(); if (!b.width || !b.height) return false; const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!top && (top === r || r.contains(top) || top.contains(r)); };
-      const panel = document.querySelector('[data-testid="hatch-side-chats-panel-content"]');
-      const scoped = panel ? [...panel.querySelectorAll('[data-testid="hatch-thread-row"]')] : [];
-      const rows = [...scoped, ...[...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => !scoped.includes(r))];
-      const nth = rows.filter((r) => title(r) === base);
-      const active = rows.find((r) => r.getAttribute('aria-current') === 'page' && title(r) === base);
-      let row = null;
-      if (!ordinal) row = nth[0] || rows.find((r) => title(r) === base) || null;
-      else if (active) row = active;
-      else if (nth.length === 1) row = nth[0];
-      else return 'ambiguous';
-      if (row && !visible(row)) row = nth.find(visible) || row;
-      if (!row && !ordinal) { const m = /^(.*) #\\d+$/.exec(base); if (m) row = rows.find((r) => r.getAttribute('aria-current') === 'page' && title(r) === m[1]) || null; }
-      if (!row) row = rows.find((r) => title(r) === base) || rows.find((r) => (r.textContent || '').trim().startsWith(base));
-      if (!row) return 'none';
-      document.querySelectorAll('[data-ab-row]').forEach((x) => x.removeAttribute('data-ab-row'));
-      row.setAttribute('data-ab-row', '1');
-      return row.textContent.replace(/\\s+/g, ' ').trim().slice(0, 60);
-    })()`));
+    const marked = String(await this.browse.eval(this.tabId, this.page('muse/mark_row', { parts: parts })));
     if (marked === 'ambiguous') throw new Error(`muse: 有两个同名会话「${parts.base}」，无法确认是哪一条（先打开该会话再操作）`);
     if (marked === 'none') throw new Error(`muse: 侧边栏里没有「${task.name}」`);
     // Radix opens its context menu on the pointer sequence (a synthetic contextmenu alone is not enough), dispatched
     // at the row's top edge where nothing of the panel's own chrome overlaps it. No focus, no hit-testing needed.
-    await this.browse.eval(this.tabId, `(() => {
-      const r = document.querySelector('[data-ab-row="1"]'); if (!r) return 'no';
-      r.scrollIntoView({ block: 'nearest' });
-      const b = r.getBoundingClientRect(); const x = b.left + 30, y = b.top + 2;
-      const o = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2, buttons: 2, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-      r.dispatchEvent(new PointerEvent('pointerdown', o)); r.dispatchEvent(new MouseEvent('mousedown', o));
-      const u = { ...o, buttons: 0 }; r.dispatchEvent(new PointerEvent('pointerup', u)); r.dispatchEvent(new MouseEvent('mouseup', u));
-      r.dispatchEvent(new MouseEvent('contextmenu', o)); return 'ok';
-    })()`);
+    await this.browse.eval(this.tabId, this.page('muse/open_row_menu'));
     const opened = await this.waitFor(async () => /menuitem/.test(await this.browse.snapshot(this.tabId)), 5_000, true);
     if (!opened) throw new Error('muse: 右键菜单没有打开');
   }
 
   private async clickMenuItem(re: RegExp): Promise<void> {
     const src = JSON.stringify(re.source);
-    const ok = String(await this.browse.eval(this.tabId, `(() => { const rx = new RegExp(${src}, 'i'); const it = [...document.querySelectorAll('[role="menuitem"]')].find((e) => rx.test((e.textContent || '').trim())); if (!it) return 'no'; it.click(); return 'ok'; })()`));
+    const ok = String(await this.browse.eval(this.tabId, this.page('muse/click_menu_item', { src: src })));
     if (ok !== 'ok') {
       await this.browse.press(this.tabId, 'body', 'Escape');
       throw new Error(`muse: 菜单里没有「${re.source}」`);
@@ -737,7 +578,7 @@ export class MuseAdapter implements SiteAdapter {
     await this.clickMenuItem(/^Rename/i);
     const ok = await this.waitFor(async () => String(await this.browse.eval(this.tabId, `!!document.querySelector('[data-testid="hatch-thread-rename-input"]')`)) === 'true', 5_000, true);
     if (!ok) throw new Error('muse: 重命名输入框没有出现');
-    await this.browse.eval(this.tabId, `(() => { const i = document.querySelector('[data-testid="hatch-thread-rename-input"]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, ${JSON.stringify(want)}); i.dispatchEvent(new Event('input', { bubbles: true })); i.focus(); return i.value; })()`);
+    await this.browse.eval(this.tabId, this.page('muse/rename_fill', { want: want }));
     // Enter as a DOM keydown on the input (React's handler); the row's own chrome overlaps the input, so a trusted
     // press is refused as "covered".
     await this.browse.eval(this.tabId, `(() => { const i = document.querySelector('[data-testid="hatch-thread-rename-input"]'); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true })); return 'ok'; })()`);
@@ -777,25 +618,7 @@ export class MuseAdapter implements SiteAdapter {
     const on = String(await this.browse.eval(this.tabId, `(() => { const it = [...document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], [role="menu"] button')].find((e) => /Show archived chats/i.test(e.textContent || '')); if (!it) return 'no'; const checked = it.getAttribute('aria-checked') === 'true' || it.getAttribute('data-state') === 'checked'; if (!checked) it.click(); return checked ? 'already' : 'toggled'; })()`));
     if (on === 'no') throw new Error('muse: 没有「Show archived chats」');
     await this.browse.press(this.tabId, 'body', 'Escape');
-    const marked = String(await this.browse.eval(this.tabId, `(() => {
-      const h = [...document.querySelectorAll('h1,h2,h3,h4,[role="heading"]')].find((x) => /^Archived chats/i.test(x.textContent));
-      if (!h) return 'no-section';
-      const { base, index } = ${JSON.stringify(this.nameParts(task.name))};
-      const title = (r) => { const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '').trim() : ''; };
-      const inArea = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => r.getBoundingClientRect().top > h.getBoundingClientRect().top && r.getBoundingClientRect().top < h.getBoundingClientRect().top + 400);
-      const matches = inArea.filter((r) => title(r) === base);
-      // The restore prompt may carry the hub's ordinal label ("Name #2") for a row whose title is the plain name.
-      const alt = base.replace(/ #\d+$/, '');
-      if (!matches.length && alt !== base) matches.push(...inArea.filter((r) => title(r) === alt));
-      const row = matches[index] || matches[0] || inArea.find((r) => (r.textContent || '').trim().startsWith(base));
-      if (!row) return 'none';
-      document.querySelectorAll('[data-ab-row]').forEach((x) => x.removeAttribute('data-ab-row'));
-      row.setAttribute('data-ab-row', '1');
-      const b = row.getBoundingClientRect(); const o = { bubbles: true, cancelable: true, clientX: b.left + 30, clientY: b.top + 2, button: 2, buttons: 2, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-      row.dispatchEvent(new PointerEvent('pointerdown', o)); row.dispatchEvent(new MouseEvent('mousedown', o));
-      const u = { ...o, buttons: 0 }; row.dispatchEvent(new PointerEvent('pointerup', u)); row.dispatchEvent(new MouseEvent('mouseup', u));
-      row.dispatchEvent(new MouseEvent('contextmenu', o)); return 'ok';
-    })()`));
+    const marked = String(await this.browse.eval(this.tabId, this.page('muse/mark_archived_row', { nameParts_task_name: this.nameParts(task.name) })));
     if (marked !== 'ok') throw new Error(`muse: 归档列表里没有「${task.name}」`);
     await this.clickMenuItem(/^Restore from archive/i);
     await this.waitFor(async () => /Successfully restored/i.test(String(await this.browse.eval(this.tabId, `document.body.innerText`))), 6_000, true);
@@ -889,7 +712,7 @@ export class MuseAdapter implements SiteAdapter {
 
   private async rowTitleCount(base: string): Promise<number> {
     return Number(
-      await this.browse.eval(this.tabId, `(() => { const t = (r) => { const x = r.querySelector('[title]'); return x ? (x.getAttribute('title') || '').trim() : ''; }; return [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => t(r) === ${JSON.stringify(base)}).length; })()`),
+      await this.browse.eval(this.tabId, this.page('muse/count_rows', { base: base })),
     );
   }
 

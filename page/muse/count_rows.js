@@ -1,0 +1,1 @@
+(() => { const t = (r) => { const x = r.querySelector('[title]'); return x ? (x.getAttribute('title') || '').trim() : ''; }; return [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => t(r) === {{base}}).length; })()

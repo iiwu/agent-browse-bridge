@@ -38,7 +38,7 @@ run('typecheck', process.execPath, [join(root, 'node_modules', 'typescript', 'bi
   steps.push(`page script parses (${ids.size} ids resolved)`);
 }
 
-run('logic tests', process.execPath, ['--import', 'tsx', '--test', 'test/logic.test.ts']);
+run('logic tests', process.execPath, ['--import', 'tsx', '--test', 'test/logic.test.ts', 'test/pages.test.ts', 'test/page-scripts.test.ts']);
 
 // Console smoke: Python Playwright when available.
 const py = spawnSync('python', ['-c', 'import playwright.sync_api'], { encoding: 'utf8' });

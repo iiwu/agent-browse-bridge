@@ -1,0 +1,5 @@
+# In-page scripts and their baselines are compared byte for byte: keep LF everywhere.
+page/**/*.js text eol=lf
+test/fixtures/*.json text eol=lf
+src/**/*.ts text eol=lf
+*.mjs text eol=lf

@@ -22,7 +22,7 @@ npm install
 cp config.yaml.example config.yaml   # 填 web.token；飞书/钉钉凭据可走环境变量
 npm run console          # 仅本地 CLI 通道（无 Web），提示符 you>
 npm start                # 按 config.yaml 启动渠道 + Web 控制台（默认 http://127.0.0.1:3220/#token=… ）
-npm test                 # tsc + 控制台脚本语法 + 逻辑测试 + Playwright 冒烟（pip install playwright）
+npm test                 # tsc + 控制台脚本语法 + 逻辑/页内脚本基线测试 + Playwright 冒烟（pip install playwright）
 ```
 
 ### 开机自启（Windows）
@@ -203,8 +203,13 @@ src/
   browse.ts          Browse relay HTTP 客户端（call / snapshot / click / fillSubmit / eval / ensureTab）
   adapters/
     types.ts         SiteAdapter 接口 + 文本清洗
+    pages.ts         页内 JS 加载器：读 page/ 目录，{{name}}→JSON 字面量，{{=name}}→原样插入
     hark.ts          hark.com：主 chat / 项目抽屉 / 转录截断到输入框 / 当前项目名
     muse.ts          muse.ai：keepVisible 后台渲染 / side chats 面板 / [role=log] 转录
+page/                 页内 JS（在浏览器页面里执行，Hub 只当字符串发送；站点改版改这里，不用改 TS）
+  _shared/           公共片段：_rich（markdown 消毒）_choices / _pick_scroller / _text_walk
+  muse/ hark/        一个文件一个动作：list_tasks / read_transcript / activity / open_side_chat …
+                     写法 = 浏览器看到的原文（正则 \s 单反斜杠，不要像模板字符串那样双写）
   tracker.ts         完成判定：用户消息后有新文本 + 未在生成 + 长度连续 N 次不变
   router.ts          会话 → (site, task) 绑定、任务索引
   hub.ts             指令解析 + 消息流（每会话串行 + 每站点互斥：一个标签页同一时刻只被一个会话驱动）

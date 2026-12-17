@@ -1,0 +1,1 @@
+(() => { {{=TEXT_WALK}} const cut = __raw.lastIndexOf('Message Hark'); const text = cut >= 0 ? __raw.slice(0, cut) : __raw; return text.slice(-{{=n_400}}); })()
