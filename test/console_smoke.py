@@ -115,8 +115,10 @@ def main() -> int:
                 a = page.locator(".url-link").first
                 href, rel = a.get_attribute("href") or "", a.get_attribute("rel") or ""
                 assert href.startswith("http") and "noopener" in rel, f"link attachment is not a safe clickable URL: href={href!r} rel={rel!r}"
-            stray = page.get_by_text("打开", exact=True).count()
-            assert stray == 0, f"{stray} separate 打开 action(s) next to a link"
+            # Link attachments are clickable URLs themselves: no separate 打开 anchor inside an attachment chip
+            # (the word may legitimately appear in message text).
+            stray = page.locator('.att a', has_text='打开').count()
+            assert stray == 0, f"{stray} attachment chip(s) still carry a separate 打开 action"
             # The other tabs must still switch.
             for tab in ("status", "config", "debug"):
                 page.click(f'nav [data-tab="{tab}"]')
