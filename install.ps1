@@ -31,7 +31,10 @@ function Fail($msg) { Write-Host ""; Write-Host "  $msg" -ForegroundColor Red; e
 # ---------------------------------------------------------------- locate the files we ship
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 function Has-Files($d) { (Test-Path (Join-Path $d 'agent-bridge.exe')) -and (Test-Path (Join-Path $d 'page')) -and (Test-Path (Join-Path $d 'public')) }
-$src = if (Has-Files $here) { $here } else { $null }
+# A folder that already holds the files is a source ONLY when it is a different folder than $Dir: running
+# `irm | iex` from inside the install dir must still download the release (otherwise "already there" keeps
+# the old page/ and public/ — which is how a 0.3.5 exe ended up serving a 0.2.x console page).
+$src = if ((Has-Files $here) -and ($here.TrimEnd('\') -ne $Dir.TrimEnd('\'))) { $here } else { $null }
 # the config template ships as config.yaml.example (repo layout); older zips named it config.yaml
 function Template-In($d) { foreach ($n in 'config.yaml.example','config.yaml') { $p = Join-Path $d $n; if (Test-Path $p) { return $p } }; return $null }
 
@@ -94,7 +97,13 @@ if ($src -ne $Dir) {
   foreach ($item in 'agent-bridge.exe','page','public','AgentBridge.vbs') {
     $from = Join-Path $src $item; $to = Join-Path $Dir $item
     if (-not (Test-Path $from)) { Fail "missing $item next to install.ps1 (not a complete Release zip?)" }
-    Copy-Item $from $to -Recurse -Force
+    # Directories: copy CONTENTS (*), not the folder itself. Copy-Item <dir> <existing dir> -Recurse nests it as
+    # <existing dir><dir> and leaves the old files in place — that is how page/ and public/ never got updated.
+    if (Test-Path $from -PathType Container) {
+      New-Item -ItemType Directory -Path $to -Force | Out-Null
+      Get-ChildItem $from -Force | ForEach-Object { Copy-Item $_.FullName $to -Recurse -Force }
+      foreach ($nest in 'page','public') { $n = Join-Path $to $nest; if (Test-Path $n) { Remove-Item $n -Recurse -Force } }   # leftovers from older runs
+    } else { Copy-Item $from $to -Force }
   }
   $tpl = Template-In $src
   if (-not $tpl) { Fail "missing config.yaml.example next to install.ps1 (not a complete Release zip?)" }
