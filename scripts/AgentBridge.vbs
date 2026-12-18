@@ -1,5 +1,6 @@
-' agent-bridge: start the hub supervisor hidden at logon. Prefers scripts/agent-bridge.exe (Rust, one binary: the
-' supervisor spawns itself with --hub); falls back to scripts/supervisor.mjs (Node) when the binary is missing.
+' agent-bridge: start the hub supervisor hidden at logon. One binary, two roles: no arguments = supervisor, which
+' spawns itself with --hub. Works from <install>\AgentBridge.vbs (Release zip / install.ps1, exe at the root) or
+' <checkout>\scripts\AgentBridge.vbs (exe under scripts\).
 ' Installed copy: %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AgentBridge.vbs
 Set sh = CreateObject("WScript.Shell")
 ' Paths come from this script's own location, so the checkout can live anywhere: the installed copy in Startup is a
@@ -10,18 +11,19 @@ rootFile = fso.BuildPath(here, "agent-bridge-root.txt")
 If fso.FileExists(rootFile) Then
   root = Trim(fso.OpenTextFile(rootFile).ReadLine) ' first line only: VBScript Trim() keeps line breaks
 Else
-  root = fso.GetParentFolderName(here) ' running from <checkout>\scripts
+  root = fso.GetParentFolderName(here) ' running from <install>
 End If
 sh.CurrentDirectory = root
-sup = root & "\scripts\agent-bridge.exe"
+' exe at the root (install.ps1 / Release zip) or under scripts\ (a git checkout)
+sup = root & "\agent-bridge.exe"
+If Not fso.FileExists(sup) Then sup = root & "\scripts\agent-bridge.exe"
 If fso.FileExists(sup) Then
-  sh.CurrentDirectory = root
-  ' Which hub the supervisor guards: it reads `hub-cmd.txt` next to this script (see scripts/install-startup.mjs);
-  ' without that file it spawns ITSELF with --hub.
+  ' Which hub the supervisor guards: it reads `hub-cmd.txt` next to the exe; without it (or empty) it spawns
+  ' ITSELF with --hub.
   cmd = Chr(34) & sup & Chr(34) & " --foreground"
   sh.Run cmd, 0, False
 Else
-  sh.Run """C:\Program Files\nodejs\node.exe"" """ & root & "\scripts\supervisor.mjs""", 0, False
+  sh.Popup "agent-bridge.exe not found under " & root & ". Run install.ps1 again.", 0, "agent-bridge", 16
 End If
 ' Edge: the hub drives hark/muse in the user's Edge through the browse extension; without Edge nothing works. Start
 ' it if it is not running (no arguments = the user's own startup setting, session restore included). Already

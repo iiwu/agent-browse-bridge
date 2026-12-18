@@ -5,28 +5,38 @@
 **一个 2.4 MB 的 `agent-bridge.exe`，两个角色**：不带参数 = supervisor（单实例、健康检查、挂了重启、**自动更新**）；`--hub` = hub 本体。Rust 实现，不需要 Node（仅安装开机自启的脚本用到一次）。
 
 ## 前置
-- Windows 10/11；Edge / Helium 等 Chromium 浏览器 + [Browse 扩展](https://github.com/…)（`browse status` 能看到扩展已连接）
-- 已在浏览器里登录 hark.com、muse.ai
-- 构建：`cargo`（仅从源码构建时需要；Release 里有现成的 zip）
+- Windows 10/11 + PowerShell 5.1（系统自带）；**不需要 Node**
+- 一个 Chromium 浏览器（Edge / Chrome / Helium…）+ **Browse 扩展**，并在里面登录 hark.com、muse.ai
+- 从源码构建才需要 `cargo`；Release 里有现成的 zip
 
-## 安装 / 运行
+## 安装（推荐：一条命令）
+以普通用户开 PowerShell：
+```powershell
+irm https://raw.githubusercontent.com/o3ku/agent-browse-bridge/main/install.ps1 | iex
+```
+[install.ps1](install.ps1) 会依次做完（每步已完成就跳过，可反复运行）：
+1. 从 GitHub Releases 下载最新版，装到 `%LOCALAPPDATA%\agent-bridge`（`-Dir` 改位置；在解压好的 zip 里跑 `./install.ps1` 就不下载）
+2. **检查 `browse.exe`**：没有就调官方安装器 `https://opencode.ai/browse/install.ps1`（`--no-setup`，只装二进制）
+3. **检查 Browse 扩展**：`browse status --json` 看到扩展已连到浏览器就过；否则打开 Chrome 应用商店页面，并 `browse install --wait-seconds 180` 等你装好配对（等不到也继续，hub 启动后会自己重试）
+4. 生成 `config.yaml`（从 `.example` 复制，**自动生成固定 token** 写进 `web.token`，控制台地址从此不变；已有的 config 不动）
+5. 开机自启：`AgentBridge.vbs` + `agent-bridge-root.txt` 放进 Startup 目录；若别的目录已占了自启位且仍是有效安装，**保留它并提示**，不抢
+6. 立即启动 hub（supervisor，隐藏窗口），等到 `/api/health` 回 ok，打印控制台地址
+
+`-Uninstall` 删 Startup 条目并停掉进程（文件留着）；`-NoStart` / `-NoAutostart` 用于测试或第二份安装。
+
+### 手动 / 从源码
 ```sh
-# 从 Release 下载 agent-bridge-<ver>-windows-x86_64.zip 解压到任意目录，或从源码构建：
 cd rs/hub && cargo build --release          # -> rs/hub/target/release/agent-bridge.exe
-
 copy config.yaml.example config.yaml        # 填 web.token；站点/标签页 id 见下
 agent-bridge.exe --hub                      # 只跑 hub（前台）
 agent-bridge.exe                            # supervisor：拉起自己的 --hub 并守护（开机自启用这个）
 ```
-启动日志会打印 `web console: http://127.0.0.1:3220/#token=…`。
-
-### 开机自启
-`node scripts/install-startup.mjs`（需要 Node 仅此一次）：把 VBS 放进 Startup，旁边写三个旁路文件——`agent-bridge-root.txt`（仓库路径）、`helium-exe.txt`（可选，第二个浏览器）、`hub-cmd.txt`（**空 = Rust hub**；非空 = 守护别的外部 hub 命令，过渡期用）。supervisor 读 exe 同目录的 `hub-cmd.txt`。
+启动日志会打印 `web console: http://127.0.0.1:3220/#token=…`。开机自启在 Release 布局下就是把 `AgentBridge.vbs` 复制到 Startup、旁边放一个写着安装目录的 `agent-bridge-root.txt`（install.ps1 第 5 步就是这么做的）；VBS 在安装目录找 `agent-bridge.exe`，在 git checkout 里找 `scripts\agent-bridge.exe`。supervisor 读 exe 同目录的 `hub-cmd.txt`（空 = 守护自己）。
 
 ### 更新
 hub 启动 30 s 后及之后每 6 h 查一次 GitHub Releases；控制台页头显示 `v0.2.4`，有新版本时变成 `v0.2.4 → v0.2.5` 的胶囊并出现提示条。点它 → hub 从 Release 下载 `agent-bridge-<ver>-windows-x86_64.zip` → 解出 exe 写到 `agent-bridge.new.exe` → 留下 `agent-bridge.update` 标记 → supervisor 发现标记后 kill 子进程、把 `.new` 换成 `.exe`、重启 hub（实测 0.2.2 → 0.2.3 **17 s**，含下载；控制台 4 s 后自动刷新）。
 公开仓库不需要任何配置。**私有仓库**要配 `web.releaseToken`（或环境变量 `AGENT_BRIDGE_RELEASE_TOKEN`，一个有 repo 读权限的 GitHub token）：GitHub 对匿名请求一律 404，且 `browser_download_url` 对私有仓库永远 404，所以下载走 `api.github.com/…/releases/assets/<id>` + `Accept: application/octet-stream`（两条路径代码都走，有无 token 自动切换）。
-CI：推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建（`--locked`，改版本号记得让 Cargo.lock 跟上）、冒烟（`--hub` 在 :3299 回答 health）、打包（exe + page + public + config.example + scripts）、发 Release。首个正式包是 `v0.2.4`（0.2.0–0.2.3 是验证更新链路时的中间版本，可删）。公开仓库匿名更新实测 0.2.3 → 0.2.4：32 s。
+CI：推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建（`--locked`，改版本号记得让 Cargo.lock 跟上）、冒烟（`--hub` 在 :3299 回答 health）、打包（exe + page + public + config.example + scripts）、发 Release。首个正式包是 `v0.2.5`（0.2.0–0.2.3 是验证更新链路时的中间版本，可删）。公开仓库匿名更新实测 0.2.3 → 0.2.4：32 s。
 
 ## Web 控制台（单文件 HTML，无前端依赖）
 启动后日志打印带 token 的地址（可用 `web.token` 或环境变量 `AGENT_BRIDGE_WEB_TOKEN` 固定 token）。仅监听 127.0.0.1，API 需要 `Authorization: Bearer <token>`。
@@ -155,7 +165,7 @@ muse 的外链经过跳转器 `https://l.meta.ai/?u=<编码后的地址>&h=…`�
 
 **pi 不再需要 `browse mcp` 子进程**：hub 的 HTTP MCP（`:3220/mcp`）现在多了 `browse_status` / `browse_tabs` / `browse_execute` 三个工具，直接转发给 relay（schema 从 `browse mcp` 的 `tools/list` 倒出来存 `mcp-browse-tools.json`，browse 升级后重倒）。`~/.pi/agent/mcp.json` 里的 stdio `browse` 可以 `"enabled": false`——每个 pi 会话少一个 browse.exe。`execute` 和 CLI 的一样：`code` 是 async 函数体，有 `page`（Playwright 风格）和 `browse.tabs.*`。
 
-**开机自启**：`scripts/supervisor.mjs`（纯 Node，无依赖）由 Startup 目录的 `AgentBridge.vbs` 登录后隐藏启动（源文件在 `scripts/AgentBridge.vbs`，里面是两处绝对路径，项目挪窝时同步改）。它单实例（占 127.0.0.1:3221），用 `node_modules/tsx/dist/cli.mjs src/index.ts` 拉起 Hub（stdout/stderr 追加到 `logs/hub-<日期>.log`），Hub 退出 10s 后重拉（连续快速崩溃退避到 60s），每 30s 探 `GET /api/health`（无需鉴权，只回 uptime），连续 3 次失败就 taskkill 重拉——对不是它拉起的 Hub 也一样管。**改了 Hub 代码后的重启方法：`taskkill /f /t /pid <3220 的 PID>`，等 ~12s**。日志在 `logs/supervisor.log`。
+**开机自启**：Startup 目录的 `AgentBridge.vbs`（install.ps1 放的，旁边 `agent-bridge-root.txt` 写着安装目录）登录后隐藏拉起 supervisor（同一个 `agent-bridge.exe`，不带参数），supervisor 再 spawn 自己的 `--hub`。它单实例（占 127.0.0.1:3221），子进程 stdout/stderr 追加到 `logs/hub-<日期>.log`，hub 退出 10s 后重拉（连续快速崩溃退避到 60s），每 30s 探 `GET /api/health`（无需鉴权，只回 uptime），连续 3 次失败就 kill 重拉——对不是它拉起的 hub 也一样管。**改了 Hub 代码后的重启方法：`taskkill /f /t /pid <3220 的 PID>`，等 ~12s**。日志在 `logs/supervisor.log`。
 
 **主动通知**（`src/notify.ts`，config `notify: { enabled, pollMs }`，默认开、20s）：空闲时（站点锁空闲才看，发送/等待回复期间不看，之后静默重取基线，所以 Hub 自己送过的回复不会重复）看每个站点当前打开的对话：签名变化且页面已安静一轮 → 读转录算新消息 → 助手新消息推「💬 新回复」；最后一条带未答选项/审批 → 推「🔔」（和 Hub 等待时同一段文案），并给绑定了该任务的每个 chatKey（`web:<site>:<task>` + router 里的 IM 绑定）在 Hub 里登记待决问题，所以在 IM/控制台里回「同意/拒绝/选项名」会走同一条代点流程（等待的 marker = 最新一条用户消息）；输入框被盖（额度）→ 推「⚠️ 暂时无法发送」。送达：控制台走 SSE（页面可见且正看着该对话就不弹，否则 toast + 浏览器系统通知——表头「🔔 通知」按钮授权）；IM 走该 chatKey 进来时的 channel.send。状态页「主动通知」卡片看每站上次轮询和最后一条通知。只在当前打开的对话上生效：别的线程里代理主动发的消息要等它被打开。
 
@@ -199,7 +209,8 @@ page/            页内 JS（浏览器里执行，hub 只当字符串发送；�
   _shared/       _rich（markdown 消毒）_choices _pick_scroller _text_walk
   muse/ hark/    一个文件一个动作：list_tasks / read_transcript / activity / open_side_chat …
 public/index.html  控制台（单文件）
-scripts/         AgentBridge.vbs、install-startup.mjs
+scripts/         AgentBridge.vbs（自启；Release 布局下在根目录）
+install.ps1      安装器（见上）
 test/console_smoke.py   Playwright 冒烟（AGENT_BRIDGE_URL / AGENT_BRIDGE_WEB_TOKEN 指向任一 hub）
 ```
 消息 id 用与 Node 版相同的 FNV-1a + base36 和同样的时间解析，所以两个 hub 的转录 id 逐一相同，控制台缓存通用。

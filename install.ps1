@@ -1,0 +1,182 @@
+# agent-bridge installer (Windows, PowerShell 5.1+). No Node needed.
+#
+#   irm https://raw.githubusercontent.com/o3ku/agent-browse-bridge/main/install.ps1 | iex      (download + run)
+#   .\install.ps1                                                                                   (inside an unzipped Release)
+#   .\install.ps1 -Uninstall                                                                        (remove autostart)
+#
+# What it does, in order (each step is skipped when already done, so it is safe to re-run):
+#   1. put the files in one place (default %LOCALAPPDATA%\agent-bridge; -Dir to choose)
+#   2. make sure browse.exe exists  (official installer: https://opencode.ai/browse/install.ps1)
+#   3. make sure the browse extension is connected in a Chrome-family browser (Edge/Chrome/Helium...),
+#      and the relay is up on 127.0.0.1:19988
+#   4. config.yaml (copy of config.yaml.example; token generated; console opened to finish setup)
+#   5. autostart at logon (AgentBridge.vbs in the Startup folder)
+#   6. start the hub now
+param(
+  [string]$Dir = (Join-Path $env:LOCALAPPDATA 'agent-bridge'),
+  [string]$Version = '',
+  [switch]$Uninstall,
+  [switch]$NoStart,
+  [switch]$NoAutostart    # everything except the Startup-folder entry (tests, second installs)
+)
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+function Say($msg) { Write-Host "  $msg" }
+function Step($n, $title) { Write-Host ""; Write-Host "[$n] $title" -ForegroundColor Cyan }
+function Fail($msg) { Write-Host ""; Write-Host "  $msg" -ForegroundColor Red; exit 1 }
+
+# ---------------------------------------------------------------- locate the files we ship
+$here = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+function Has-Files($d) { (Test-Path (Join-Path $d 'agent-bridge.exe')) -and (Test-Path (Join-Path $d 'page')) -and (Test-Path (Join-Path $d 'public')) }
+$src = if (Has-Files $here) { $here } else { $null }
+# the config template ships as config.yaml.example (repo layout); older zips named it config.yaml
+function Template-In($d) { foreach ($n in 'config.yaml.example','config.yaml') { $p = Join-Path $d $n; if (Test-Path $p) { return $p } }; return $null }
+
+if ($Uninstall) {
+  Step 1 'Removing the logon autostart'
+  $startup = [Environment]::GetFolderPath('Startup')
+  foreach ($f in 'AgentBridge.vbs','agent-bridge-root.txt','helium-exe.txt','hub-cmd.txt') {
+    $p = Join-Path $startup $f; if (Test-Path $p) { Remove-Item $p -Force; Say "removed $p" }
+  }
+  Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agent-bridge.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Write-Host ""; Write-Host "  Uninstalled. Files in $Dir were left in place (delete by hand if you want)." -ForegroundColor Yellow
+  exit 0
+}
+
+Write-Host "agent-bridge installer" -ForegroundColor White
+if (-not $src) {
+  if (-not $Version) {
+    try { $Version = (Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'agent-bridge-install' } 'https://api.github.com/repos/o3ku/agent-browse-bridge/releases/latest').tag_name.TrimStart('v') }
+    catch { Fail "Could not ask GitHub for the latest release ($($_.Exception.Message)). Download the zip yourself and run install.ps1 from inside it, or pass -Version 0.2.4" }
+  }
+  Step 0 "Downloading agent-bridge $Version from GitHub Releases"
+  $zip = Join-Path $env:TEMP "agent-bridge-$Version-windows-x86_64.zip"
+  $url = "https://github.com/o3ku/agent-browse-bridge/releases/download/v$Version/agent-bridge-$Version-windows-x86_64.zip"
+  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+  $src = Join-Path $env:TEMP "agent-bridge-$Version"
+  if (Test-Path $src) { Remove-Item $src -Recurse -Force }
+  New-Item -ItemType Directory -Path $src | Out-Null
+  Expand-Archive -Path $zip -DestinationPath $src -Force
+  Say "unzipped to $src"
+}
+
+# ---------------------------------------------------------------- 1. files in one place
+Step 1 "Installing files to $Dir  (-Dir to change)"
+if ($src -ne $Dir) {
+  New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+  foreach ($item in 'agent-bridge.exe','page','public','AgentBridge.vbs') {
+    $from = Join-Path $src $item; $to = Join-Path $Dir $item
+    if (-not (Test-Path $from)) { Fail "missing $item next to install.ps1 (not a complete Release zip?)" }
+    Copy-Item $from $to -Recurse -Force
+  }
+  $tpl = Template-In $src
+  if (-not $tpl) { Fail "missing config.yaml.example next to install.ps1 (not a complete Release zip?)" }
+  Copy-Item $tpl (Join-Path $Dir 'config.yaml.example') -Force   # always land as .example; a real config.yaml is never overwritten
+  Say "copied"
+} else { Say "already there" }
+$exe = Join-Path $Dir 'agent-bridge.exe'
+
+# ---------------------------------------------------------------- 2. browse.exe
+Step 2 'browse.exe (the bridge to your browser)'
+function Find-Browse {
+  $c = Get-Command browse -ErrorAction SilentlyContinue
+  if ($c) { return $c.Source }
+  $p = Join-Path $env:USERPROFILE '.local\bin\browse.exe'
+  if (Test-Path $p) { return $p }
+  return $null
+}
+$browse = Find-Browse
+if ($browse) { Say "found $browse"; Say (& $browse version 2>$null) }
+else {
+  Say "not found: running the official installer (https://opencode.ai/browse/install.ps1)"
+  # --no-setup: only the binary; the extension pairing is our step 3 (the installer's own `browse install`
+  # would otherwise try to configure every AI agent it finds on this machine).
+  & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://opencode.ai/browse/install.ps1').Content)) --no-setup
+  $browse = Find-Browse
+  if (-not $browse) { Fail "browse.exe still not found after the installer. Install it by hand: in PowerShell run  irm https://opencode.ai/browse/install.ps1 | iex  then re-run this script." }
+  Say "installed $browse"
+}
+
+# ---------------------------------------------------------------- 3. extension + relay
+Step 3 'browse extension + relay'
+$status = $null
+try { $status = (& $browse status --json 2>$null) -join "`n" | ConvertFrom-Json } catch { $status = $null }
+$store = 'https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg'
+if ($status -and $status.extension.connected -and $status.extension.browserConnected) {
+  $names = @($status.extension.browsers | ForEach-Object { "$($_.name) ($($_.tabs) tabs)" })
+  Say ("extension connected: " + ($names -join ', '))
+  Say "relay $($status.relay.endpoint)"
+} else {
+  Say "the browse extension is NOT connected to a browser yet."
+  Say "1) Add it to Edge/Chrome/Helium from the Chrome Web Store (the page is opening now):"
+  Say "     $store"
+  Start-Process $store
+  Say "2) Keep that browser open. Waiting up to 180 s for the extension to pair..."
+  & $browse install --agent none --no-open --wait-seconds 180 --no-modify-path
+  try { $status = (& $browse status --json 2>$null) -join "`n" | ConvertFrom-Json } catch {}
+  if (-not ($status -and $status.extension.connected)) {
+    Write-Host ""
+    Write-Host "  Still not connected. The hub will start anyway and retry; once the extension shows as paired," -ForegroundColor Yellow
+    Write-Host "  run:  browse status   and reload the console." -ForegroundColor Yellow
+  } else { Say "extension connected" }
+}
+
+# ---------------------------------------------------------------- 4. config
+Step 4 'config.yaml'
+$cfg = Join-Path $Dir 'config.yaml'
+if (-not (Test-Path $cfg)) {
+  $token = -join ((1..32) | ForEach-Object { 'abcdefghijklmnopqrstuvwxyz0123456789'[(Get-Random -Maximum 36)] })
+  $text = Get-Content (Join-Path $Dir 'config.yaml.example') -Raw -Encoding UTF8
+  # a fixed token (the example leaves it commented = a new random one at every start, which would break the
+  # console bookmark and any MCP config); append it under `web:` so the YAML stays valid whatever the example says
+  $text = $text -replace '(?m)^(\s*)#\s*token:\s*<[^>]*>.*$', "`$1token: $token"
+  if ($text -notmatch '(?m)^\s*token:\s*\S') { $text = $text -replace '(?m)^web:\s*$', "web:`n  token: $token" }
+  [IO.File]::WriteAllText($cfg, $text, (New-Object Text.UTF8Encoding $false))   # no BOM: serde_yaml reads the first key fine either way, but keep it clean
+  Say "created config.yaml (console token generated)"
+} else { Say "kept existing config.yaml" }
+$token = ((Select-String -Path $cfg -Pattern '^\s*token:\s*(\S+)' | Select-Object -First 1).Matches.Groups[1].Value)
+$port = ((Select-String -Path $cfg -Pattern '^\s*port:\s*(\d+)' | Select-Object -First 1).Matches.Groups[1].Value)
+if (-not $port) { $port = '3220' }
+
+# ---------------------------------------------------------------- 5. autostart
+$hubCmd = Join-Path $Dir 'hub-cmd.txt'
+if (-not (Test-Path $hubCmd)) { Set-Content -Path $hubCmd -Value '' -Encoding ASCII }   # empty = supervisor spawns itself --hub
+Step 5 'Logon autostart'
+$startup = [Environment]::GetFolderPath('Startup')
+$rootFile = Join-Path $startup 'agent-bridge-root.txt'
+$existing = if (Test-Path $rootFile) { (Get-Content $rootFile -First 1).Trim() } else { '' }
+# a valid install = the exe at the root (Release layout) or under scripts\ (a git checkout, which the VBS also accepts)
+function Is-Install($d) { (Test-Path (Join-Path $d 'agent-bridge.exe')) -or (Test-Path (Join-Path $d 'scripts\agent-bridge.exe')) }
+$elsewhere = $existing -and ($existing.TrimEnd('\') -ne $Dir.TrimEnd('\')) -and (Is-Install $existing)
+if ($NoAutostart) { Say "skipped (-NoAutostart)" }
+elseif ($elsewhere) {
+  # another install already owns the logon slot: leave it alone, tell the user which one wins
+  Write-Host "  another install is set to start at logon: $existing" -ForegroundColor Yellow
+  Write-Host "  kept it. To switch to $Dir re-run without -NoAutostart after removing $rootFile, or uninstall that one first." -ForegroundColor Yellow
+} else {
+  Copy-Item (Join-Path $Dir 'AgentBridge.vbs') (Join-Path $startup 'AgentBridge.vbs') -Force
+  Set-Content -Path $rootFile -Value "$Dir`r`n" -Encoding ASCII
+  if ($existing) { Say "re-pointed the logon entry (was $existing)" }
+  Say "Startup\AgentBridge.vbs -> $Dir"
+}
+
+# ---------------------------------------------------------------- 6. start now
+Step 6 'Starting the hub'
+$running = Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agent-bridge.exe' -and $_.CommandLine -notmatch '--hub' }
+if ($running) { Say "already running (pid $($running.ProcessId -join ','))" }
+elseif ($NoStart) { Say "skipped (-NoStart)" }
+else {
+  Start-Process -FilePath $exe -WorkingDirectory $Dir -WindowStyle Hidden
+  $ok = $false
+  foreach ($i in 1..30) {
+    Start-Sleep -Seconds 1
+    try { $r = Invoke-RestMethod -UseBasicParsing -Headers @{ Authorization = "Bearer $token" } "http://127.0.0.1:$port/api/health" -TimeoutSec 2; if ($r.ok) { $ok = $true; break } } catch {}
+  }
+  if ($ok) { Say "hub is up on port $port" } else { Write-Host "  hub did not answer within 30 s; look at $Dir\logs\" -ForegroundColor Yellow }
+}
+
+Write-Host ""
+Write-Host "  Console:  http://127.0.0.1:$port/#token=$token" -ForegroundColor Green
+Write-Host "  (login to hark.com / muse.ai in the browser that has the extension; the hub uses those tabs)" -ForegroundColor Gray
+Write-Host ""
