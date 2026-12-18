@@ -102,7 +102,7 @@ impl Federate {
 
     /// Suffix a local site key gets on peers: `<site>@<nodeId>`.
     /// Always two `@` on the wire so peers can tell node from browser: `muse` -> `muse@@node`, `muse@helium` -> `muse@helium@node`.
-    pub fn qualify(site: &str, node: &str) -> String { format!("{site}@{node}") }
+    pub fn qualify(site: &str, node: &str) -> String { if site.contains('@') { format!("{site}@{node}") } else { format!("{site}@@{node}") } }
 
     fn save(&self, peers: &HashMap<String, Peer>) {
         let f = PeersFile { peers: peers.values().cloned().collect() };
@@ -235,6 +235,10 @@ mod tests {
         assert_eq!(unqualify("muse@helium@abc"), "muse@helium");
         assert_eq!(unqualify("muse@helium"), "muse@helium");
         assert_eq!(unqualify("hark"), "hark");
+        assert_eq!(Federate::qualify("hark", "abc"), "hark@@abc");
+        assert_eq!(Federate::qualify("muse@helium", "abc"), "muse@helium@abc");
+        assert_eq!(node_of(&Federate::qualify("hark", "abc")), Some("abc"));
+        assert_eq!(unqualify(&Federate::qualify("muse", "abc")), "muse");
         assert_eq!(unqualify("hark@@abc"), "hark");
         assert_eq!(node_of("hark@@abc"), Some("abc"));
         assert_eq!(unqualify("muse@@abc"), "muse");

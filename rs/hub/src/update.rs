@@ -118,6 +118,9 @@ impl Updater {
         let bytes = get_authed(&client, url, &token, Some("application/octet-stream")).send().await.map_err(|e| anyhow!("download: {e}"))?.error_for_status().map_err(|e| anyhow!("download: {e}"))?.bytes().await.map_err(|e| anyhow!("download: {e}"))?;
         let exe_bytes = extract_exe(&bytes)?;
         let _ = tag;
+        // Page scripts and the console travel in the same zip: stage them next to the exe so the supervisor swaps
+        // them in with it (otherwise a self-updated install keeps the OLD index.html — the exe and the page must match).
+        let staged = self.stage_assets(&bytes)?;
         let new = self.exe.with_extension("new.exe");
         {
             let mut f = std::fs::File::create(&new).with_context(|| format!("write {}", new.display()))?;
@@ -158,6 +161,29 @@ fn extract_exe(zip: &[u8]) -> Result<Vec<u8>> {
     bail!("zip: no .exe at top level")
 }
 
+impl Updater {
+    /// Entries under `page/` and `public/` from the zip, written to `<exe>.assets/` (same relative paths).
+    /// Returns how many files were staged. Never touches config.yaml (it is not in the zip).
+    fn stage_assets(&self, zip: &[u8]) -> Result<usize> {
+        let cursor = std::io::Cursor::new(zip);
+        let mut archive = zip::ZipArchive::new(cursor).map_err(|e| anyhow!("zip: {e}"))?;
+        let dir = self.exe.with_extension("assets");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut n = 0;
+        for i in 0..archive.len() {
+            let mut f = archive.by_index(i).map_err(|e| anyhow!("zip: {e}"))?;
+            let name = f.name().to_string();
+            let rel = if name.starts_with("page/") || name.starts_with("public/") { name.clone() } else { continue };
+            if rel.contains("..") || rel.ends_with('/') { continue; }
+            let out = dir.join(&rel);
+            if let Some(p) = out.parent() { std::fs::create_dir_all(p)?; }
+            let mut buf = Vec::with_capacity(f.size() as usize);
+            f.read_to_end(&mut buf)?;
+            std::fs::write(&out, &buf)?;
+        }
+        Ok(n)
+    }
+}
 /// env!("CARGO_PKG_VERSION") > "0.2.0"; pre-release tags (0.3.0-beta) sort below their release.
 pub fn newer(a: &str, b: &str) -> bool {
     let parse = |s: &str| -> (Vec<u64>, Option<String>) {

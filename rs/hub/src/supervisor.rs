@@ -288,12 +288,42 @@ fn apply_update(exe: &Path) -> std::result::Result<String, String> {
     let marker = exe.with_extension("update");
     let version = std::fs::read_to_string(&marker).unwrap_or_default().trim().to_string();
     if !new.exists() { return Err("no .new binary".into()); }
+    // Assets from the same Release (page scripts + console page) are staged in <exe>.assets; a half-copied set is
+    // worse than none, so only swap them after the binary moved in.
+    if !new.exists() { return Err("no .new binary".into()); }
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| format!("move old aside: {e}"))?;
     match std::fs::rename(&new, exe) {
-        Ok(()) => { let _ = std::fs::remove_file(&old); let _ = std::fs::remove_file(&marker); Ok(if version.is_empty() { "?".into() } else { version }) }
+        Ok(()) => {
+            let _ = std::fs::remove_file(&old); let _ = std::fs::remove_file(&marker);
+            if let Err(e) = sync_assets(exe) { return Err(format!("assets: {e}")); }
+            Ok(if version.is_empty() { "?".into() } else { version })
+        }
         Err(e) => { let _ = std::fs::rename(&old, exe); Err(format!("move new in: {e}")) }
     }
+}
+
+/// Copy <exe>.assets/page/* and <exe>.assets/public/* into the install root (the dir with config.yaml).
+fn sync_assets(exe: &Path) -> std::result::Result<(), String> {
+    let dir = exe.with_extension("assets");
+    if !dir.is_dir() { return Ok(()); }
+    let mut root = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let mut p: &Path = exe;
+    while let Some(parent) = p.parent() {
+        if parent.join("config.yaml").is_file() { root = parent.to_path_buf(); break; }
+        p = parent;
+    }
+    fn walk(dir: &Path, base: &Path, dst: &Path) -> std::result::Result<(), String> {
+        for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+            let from = e.path(); let to = dst.join(from.strip_prefix(base).unwrap_or(&from));
+            if from.is_dir() { std::fs::create_dir_all(&to).map_err(|e| e.to_string())?; walk(&from, base, dst)?; }
+            else { if let Some(par) = to.parent() { std::fs::create_dir_all(par).map_err(|e| e.to_string())?; } std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?; }
+        }
+        Ok(())
+    }
+    walk(&dir, &dir, &root)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }
 
 fn has_exited(c: &mut Child) -> bool {
