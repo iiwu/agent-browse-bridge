@@ -60,7 +60,8 @@ jobs:
           cp config.yaml.example dist/config.yaml
           cp scripts/AgentBridge.vbs scripts/install-startup.mjs dist/
           printf '# agent-bridge %s\n\nagent-bridge.exe is both the supervisor (no arguments) and the hub (--hub).\nSee README.md: `node scripts/install-startup.mjs` installs the logon autostart (needs Node only for that script).\n' "$VER" > dist/README.txt
-          ( cd dist && zip -r "../agent-bridge-${VER}-windows-x86_64.zip" . )
+          # Windows runners have no `zip`; PowerShell's Compress-Archive is always there.
+          powershell -NoProfile -Command "Compress-Archive -Path dist\\* -DestinationPath \"agent-bridge-${VER}-windows-x86_64.zip\" -Force"
 
       - uses: actions/upload-artifact@v4
         with:
