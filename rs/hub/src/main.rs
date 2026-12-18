@@ -127,11 +127,13 @@ fn find_root() -> PathBuf {
             if has_cfg(parent) { return parent.to_path_buf(); }
             p = parent;
         }
+        // A cargo build layout: <root>/rs/hub/target/release/x.exe -> <root>, but only when that root has a config
+        // (otherwise the cwd search below wins, which is what a smoke run from another folder needs).
         let mut p: &std::path::Path = &exe;
         for _ in 0..6 {
             if let Some(parent) = p.parent() {
                 if parent.file_name().and_then(|n| n.to_str()) == Some("hub") {
-                    if let Some(root) = parent.parent() { return root.to_path_buf(); }
+                    if let Some(root) = parent.parent() { if has_cfg(root) { return root.to_path_buf(); } }
                 }
                 p = parent;
             }
