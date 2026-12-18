@@ -7,6 +7,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Rust callers hand a JSON LITERAL (json!(..).to_string()) and must use the raw form {{=x}}; the plain {{x}}
+    /// serialises whatever it gets, so a literal would be stringified twice ("{\"base\":..}") and the page script
+    /// would compare a string against an object. (Found via "side chat not found" on every never-opened chat.)
+    #[test]
+    fn raw_placeholder_keeps_a_json_literal() {
+        let dir = std::env::temp_dir().join(format!("ab-pages-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("muse")).unwrap();
+        std::fs::write(dir.join("muse/x.js"), "const p = {{=parts}}; const b = {{b}};").unwrap();
+        let pages = Pages::load(&dir).unwrap();
+        let parts = serde_json::json!({"base": "o3ku/KJZ", "index": 0}).to_string();
+        let out = pages.render_with("muse/x", &[("parts", parts), ("b", "o3ku/KJZ".into())]).unwrap();
+        assert!(out.contains(r#"const p = {"base":"o3ku/KJZ","index":0};"#), "raw must keep the literal: {out}");
+        assert!(out.contains(r#"const b = "o3ku/KJZ";"#), "plain must JSON-encode: {out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 pub struct Pages {
     dir: PathBuf,
     cache: RwLock<BTreeMap<String, Arc<String>>>,

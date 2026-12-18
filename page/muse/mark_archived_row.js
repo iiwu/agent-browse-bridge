@@ -1,7 +1,7 @@
 (() => {
       const h = [...document.querySelectorAll('h1,h2,h3,h4,[role="heading"]')].find((x) => /^Archived chats/i.test(x.textContent));
       if (!h) return 'no-section';
-      const { base, index } = {{nameParts_task_name}};
+      const { base, index } = {{=nameParts_task_name}};
       const title = (r) => { const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '').trim() : ''; };
       const inArea = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => r.getBoundingClientRect().top > h.getBoundingClientRect().top && r.getBoundingClientRect().top < h.getBoundingClientRect().top + 400);
       const matches = inArea.filter((r) => title(r) === base);

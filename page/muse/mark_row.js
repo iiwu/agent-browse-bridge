@@ -1,5 +1,5 @@
 (() => {
-      const { base, index, ordinal } = {{parts}};
+      const { base, index, ordinal } = {{=parts}};
       const title = (r) => { const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '').trim() : ''; };
       const visible = (r) => { r.scrollIntoView({ block: 'nearest' }); const b = r.getBoundingClientRect(); if (!b.width || !b.height) return false; const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!top && (top === r || r.contains(top) || top.contains(r)); };
       const panel = document.querySelector('[data-testid="hatch-side-chats-panel-content"]');

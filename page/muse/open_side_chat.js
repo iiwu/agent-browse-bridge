@@ -1,5 +1,5 @@
 (() => {
-      const { base, index } = {{nameParts_task_name}};
+      const { base, index } = {{=nameParts_task_name}};
       const title = (r) => { const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '').trim() : ''; };
       const rows = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => title(r) === base);
       const r = rows[index] || rows[0]; if (!r) return 'none';
