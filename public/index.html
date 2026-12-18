@@ -1075,9 +1075,9 @@
     el.querySelector('.vtxt').textContent = (v.installing ? '更新中… ' : '') + 'v' + v.current + (up ? ' → v' + v.latest : '');
     el.classList.toggle('up', up); el.classList.toggle('busy', busy);
     el.title = up ? '有新版本 v' + v.latest + '（点击下载并重启）' : (v.error ? '检查更新失败：' + v.error : '当前版本 v' + v.current + (v.checkedAt ? '（' + ago((Date.now() - v.checkedAt) / 1000) + '前检查）' : ''));
-    bar.classList.toggle('show', up);
+    bar.classList.toggle('show', up || !!v.installing);
     if (up) {
-      $('#updatetext').textContent = '新版本 v' + v.latest + ' 可用（当前 v' + v.current + '）。更新会下载并重启 Hub，约 1–2 秒。';
+      $('#updatetext').textContent = v.installing ? ('正在更新：' + v.installing + '，Hub 即将重启…') : ('新版本 v' + v.latest + ' 可用（当前 v' + v.current + '）。更新会下载并重启 Hub，约 1–2 秒。');
       $('#updatelink').href = v.releases;
       $('#updateNow').disabled = !!v.installing;
     }

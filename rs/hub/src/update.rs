@@ -144,7 +144,7 @@ fn extract_exe(zip: &[u8]) -> Result<Vec<u8>> {
     bail!("zip: no .exe at top level")
 }
 
-/// "0.2.1" > "0.2.0"; pre-release tags (0.3.0-beta) sort below their release.
+/// env!("CARGO_PKG_VERSION") > "0.2.0"; pre-release tags (0.3.0-beta) sort below their release.
 pub fn newer(a: &str, b: &str) -> bool {
     let parse = |s: &str| -> (Vec<u64>, Option<String>) {
         let (core, pre) = match s.split_once('-') { Some((c, p)) => (c, Some(p.to_string())), None => (s, None) };

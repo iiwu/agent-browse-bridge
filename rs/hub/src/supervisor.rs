@@ -75,6 +75,8 @@ impl Supervisor {
         let mut crashes: u32 = 0;
         let mut failures: u32 = 0;
 
+        // A leftover from a previous update (the old binary could not be deleted while this process ran from it).
+        if let Some(exe) = env::current_exe().ok() { let _ = std::fs::remove_file(exe.with_extension("old.exe")); }
         self.start(&mut child, &mut started_at);
         loop {
             // A pending update (the hub dropped <exe>.update): swap the new binary in and restart the hub with it.
