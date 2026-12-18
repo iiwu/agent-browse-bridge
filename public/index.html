@@ -351,11 +351,14 @@
     <button data-tab="status" title="上面：relay / 渠道 / 标签页 / 绑定 / 通知；下面：日志 | 调用记录">诊断</button>
   </nav>
   <div class="tools">
+    <span id="ver" title="版本"><span class="ring"></span><span class="vdot"></span><span class="vtxt">v?</span></span>
     <button class="hint" id="uptime" title="查看连接状态与诊断"><span class="dot" id="hdot"></span><span id="runtime">连接中</span></button>
     <button class="icon" id="notifyBtn" title="开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0M12 3V2"/></svg></button>
     <button class="icon" id="themeBtn" aria-label="切换明暗主题"></button>
   </div>
 </header>
+
+<div id="updatebar"><span id="updatetext"></span><a id="updatelink" target="_blank" rel="noopener">发布说明</a><button class="ghost sm" id="updateNow">下载并重启到新版本</button></div>
 
 <main>
   <section class="tab" id="tab-status">
@@ -1035,6 +1038,7 @@
       const s = await api('GET', '/api/status'); status = s;
       $('#hdot').className = 'dot ' + (s.relay?.connected ? 'ok' : 'err');
       $('#runtime').textContent = (s.relay?.connected ? '已连接' : '未连接') + ' · ' + ago(s.uptimeSec);
+      paintVersion(s.version);
       setText($('#cfgpath'), s.configPath);
       const r = s.relay || {};
       setHtml($('#relay'), esc(`${r.connected ? '已连接' : '未连接'} · ${r.relay?.endpoint ?? '-'} · 扩展 ${r.extension?.version ?? '-'} · 浏览器 ${r.extension?.browserConnected ? (r.extension.browsers || []).map((b) => (typeof b === 'string' ? b : b.id || b.name || JSON.stringify(b))).join(', ') : '-'}`) + (r.error ? `<div style="color:var(--err)">${esc(r.error)}</div>` : ''));
@@ -1060,6 +1064,34 @@
     } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; }
   }
   setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 5000); loadStatus();
+
+  // ---- version + update (status.version comes from the hub; /api/version forces a check, /api/update installs) ----
+  let versionInfo = null;
+  function paintVersion(v) {
+    if (!v) return;
+    versionInfo = v;
+    const el = $('#ver'), bar = $('#updatebar');
+    const up = !!v.newer, busy = !!v.checking || !!v.installing;
+    el.querySelector('.vtxt').textContent = (v.installing ? '更新中… ' : '') + 'v' + v.current + (up ? ' → v' + v.latest : '');
+    el.classList.toggle('up', up); el.classList.toggle('busy', busy);
+    el.title = up ? '有新版本 v' + v.latest + '（点击下载并重启）' : (v.error ? '检查更新失败：' + v.error : '当前版本 v' + v.current + (v.checkedAt ? '（' + ago((Date.now() - v.checkedAt) / 1000) + '前检查）' : ''));
+    bar.classList.toggle('show', up);
+    if (up) {
+      $('#updatetext').textContent = '新版本 v' + v.latest + ' 可用（当前 v' + v.current + '）。更新会下载并重启 Hub，约 1–2 秒。';
+      $('#updatelink').href = v.releases;
+      $('#updateNow').disabled = !!v.installing;
+    }
+  }
+  const checkVersion = async () => { try { const v = await api('GET', '/api/version'); paintVersion(v); } catch (e) { toast('检查更新失败：' + e.message, 'error'); } };
+  const installUpdate = async () => {
+    if (!versionInfo?.newer || !confirm('下载 v' + versionInfo.latest + ' 并重启 Hub？')) return;
+    const b = $('#updateNow'); b.disabled = true; b.textContent = '下载中…';
+    try { await api('POST', '/api/update'); b.textContent = '重启中…'; toast('更新已下载，Hub 正在重启'); setTimeout(() => location.reload(), 4000); }
+    catch (e) { b.disabled = false; b.textContent = '下载并重启到新版本'; toast('更新失败：' + e.message, 'error'); }
+  };
+  $('#ver').onclick = () => { if (versionInfo?.newer) installUpdate(); else checkVersion(); };
+  $('#updateNow').onclick = installUpdate;
+  setInterval(() => { if (document.visibilityState === 'visible') checkVersion(); }, 6 * 3600 * 1000);
   setInterval(() => { for (const el of document.querySelectorAll('#notify .rel')) el.textContent = el.dataset.rel ? ago(Math.max(0, (Date.now() - Number(el.dataset.rel)) / 1000)) + '前' : '-'; }, 1000);
   $('#uptime').onclick = () => document.querySelector('nav button[data-tab="status"]').click();
 

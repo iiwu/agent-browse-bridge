@@ -1,16 +1,16 @@
 # Runtime
-node_modules/
 logs/
 hub.log
 ask2.out
 ask2.err
 *.log
+*.new.exe
+*.old.exe
+*.update
 
-# Local configuration (holds the web token and IM secrets); config.yaml.example is the template
+# Local configuration (holds the web token); config.yaml.example is the template
 config.yaml
 
-# One-off patch scripts used while iterating (scripts/_apply_*.py, _fix_*.py, ...)
-scripts/_*
 
 # OS / editor
 .DS_Store

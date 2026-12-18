@@ -1,52 +1,34 @@
 # agent-bridge
 
-飞书 / 钉钉 → hark.com / muse.ai 的无模型桥接 Hub。
+无模型的本地 Hub：通过 Browse 扩展遥控你自己浏览器里已登录的 **hark.com / muse.ai**，以「站点任务」为中心收发消息、读转录、改名/归档/删除，提供 Web 控制台。
 
-```
-你(飞书/钉钉) ──文字──▶ Hub ──Browse relay(HTTP)──▶ Edge 里已登录的 hark.com / muse.ai 页面
-你(飞书/钉钉) ◀──回复── Hub ◀──轮询页面完成态──── (hark / muse 自己的 agent 在干活)
-```
-
-Hub 里没有任何模型调用：路由、指令解析、发送、完成判定全是确定性代码（~900 行 TS）。
-浏览器控制 100% 走 [OpenCode Browse](https://github.com/anomalyco/browse)（`POST /tools/call`，`Authorization: Bearer <relay-token>`）。
+**一个 2.4 MB 的 `agent-bridge.exe`，两个角色**：不带参数 = supervisor（单实例、健康检查、挂了重启、**自动更新**）；`--hub` = hub 本体。Rust 实现，不需要 Node（仅安装开机自启的脚本用到一次）。
 
 ## 前置
-- Node ≥ 22（本机 26）
-- OpenCode Browse 已安装并与 Edge 配对：`browse status` 显示 `Extension: connected`（relay 默认 `127.0.0.1:19988`）
-- 飞书企业自建应用（机器人 + `im:message.receive_v1` 事件，长连接模式）/ 钉钉企业内部应用机器人（Stream 模式）——仅在启用对应渠道时需要
+- Windows 10/11；Edge / Helium 等 Chromium 浏览器 + [Browse 扩展](https://github.com/…)（`browse status` 能看到扩展已连接）
+- 已在浏览器里登录 hark.com、muse.ai
+- 构建：`cargo`（仅从源码构建时需要；Release 里有现成的 zip）
 
-## 运行
+## 安装 / 运行
 ```sh
-```sh
-npm install
-cp config.yaml.example config.yaml   # 填 web.token；飞书/钉钉凭据可走环境变量
-npm run console          # 仅本地 CLI 通道（无 Web），提示符 you>
-npm start                # 按 config.yaml 启动渠道 + Web 控制台（默认 http://127.0.0.1:3220/#token=… ）
-npm test                 # tsc + 控制台脚本语法 + 逻辑/页内脚本基线测试 + Playwright 冒烟（pip install playwright）
+# 从 Release 下载 agent-bridge-<ver>-windows-x86_64.zip 解压到任意目录，或从源码构建：
+cd rs/hub && cargo build --release          # -> rs/hub/target/release/agent-bridge.exe
+
+copy config.yaml.example config.yaml        # 填 web.token；站点/标签页 id 见下
+agent-bridge.exe --hub                      # 只跑 hub（前台）
+agent-bridge.exe                            # supervisor：拉起自己的 --hub 并守护（开机自启用这个）
 ```
+启动日志会打印 `web console: http://127.0.0.1:3220/#token=…`。
 
-### Rust hub（阶段 2，并行验证中）
-```sh
-cd rs/hub && cargo build --release                 # -> agent-bridge.exe（supervisor + hub）
-./rs/hub/target/release/agent-bridge.exe --hub      # 只跑 hub（AGENT_BRIDGE_PORT=3222 可与 Node 并行）
-```
-与 Node hub 同契约（18 个 `/api/*` 路由 + SSE、同一份 `index.html`、同一份页内 JS），**消息 id 逐一相同**（同一个 FNV-1a + 同一个 parseDisplayTime），所以控制台的 localStorage 缓存两边通用。实测：4 个站点列表与转录与 Node 完全一致，`/api/ask` 往返 21s，内存 **Node 77.9 MB → Rust 7.9 MB**。
-未移植：飞书/钉钉通道、`/mcp`、附件下载、主动通知轮询、孤儿标签页提醒。两套并跑期间 Node hub 仍在 3220。
+### 开机自启
+`node scripts/install-startup.mjs`（需要 Node 仅此一次）：把 VBS 放进 Startup，旁边写三个旁路文件——`agent-bridge-root.txt`（仓库路径）、`helium-exe.txt`（可选，第二个浏览器）、`hub-cmd.txt`（**空 = Rust hub**；非空 = 守护别的外部 hub 命令，过渡期用）。supervisor 读 exe 同目录的 `hub-cmd.txt`。
 
-### 开机自启（Windows）
-`scripts/agent-bridge.exe` 是**一个二进制、两个角色**：不带参数 = supervisor（单实例锁 :3221，30 s 健康检查，挂了重启），
-`--hub` = hub 本体。supervisor 默认 spawn 自己的 `--hub`；`scripts/hub-cmd.txt` 非空时改为守护文件里写的命令
-（过渡期指向 Node hub，**清空该文件即切到 Rust hub**）。
-```sh
-node scripts/install-startup.mjs      # 把 scripts/AgentBridge.vbs 复制到 Startup，旁边放两个小文件：
-                                      #   agent-bridge-root.txt = 本仓库路径（搬目录后重跑一次即可）
-                                      #   helium-exe.txt        = 可选，第二个浏览器；没有就不拉起
-node scripts/install-startup.mjs --uninstall
-```
-supervisor（`scripts/supervisor.mjs`）由 VBS 隐藏启动：Hub 挂了 10 s 后拉起，连续 3 次健康检查失败则重开；Edge / Helium 没开时顺带拉起。日志在 `logs/supervisor.log` 和 `logs/hub-<日期>.log`。
+### 更新
+hub 启动 30 s 后及之后每 6 h 查一次 GitHub Releases；控制台页头显示 `v0.2.0`，有新版本时变成 `v0.2.0 → v0.2.1` 的胶囊并出现提示条。点它 → 下载 Release 的 `agent-bridge-<ver>-windows-x86_64.zip` → 解出 exe 写到 `agent-bridge.new.exe` → 留下 `agent-bridge.update` 标记 → supervisor 发现标记后 kill 子进程、把 `.new` 换成 `.exe`、重启 hub（**1–2 s**，控制台 4 s 后自动刷新）。
+CI：推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建、冒烟（`--hub` 在 :3299 回答 health）、打包、发 Release。
 
-## Web 控制台（Node 内置，无前端依赖）
-`npm start` 后终端会打印带 token 的地址（可用 `web.token` 或环境变量 `AGENT_BRIDGE_WEB_TOKEN` 固定 token）。仅监听 127.0.0.1，API 需要 `Authorization: Bearer <token>`。
+## Web 控制台（单文件 HTML，无前端依赖）
+启动后日志打印带 token 的地址（可用 `web.token` 或环境变量 `AGENT_BRIDGE_WEB_TOKEN` 固定 token）。仅监听 127.0.0.1，API 需要 `Authorization: Bearer <token>`。
 | 页签 | 功能 |
 |---|---|
 | 状态 | Browse relay / 扩展 / 浏览器；各渠道连接状态；标签页；每个会话的绑定与已见会话；运行时长 |
@@ -196,52 +178,33 @@ API：`GET /api/status` · `GET/PUT /api/config` · `POST /api/channels/reload` 
 配置：复制 `config.yaml.example` 为 `config.yaml`（项目目录或 `~/.config/agent-bridge/config.yaml`，或 `--config <path>`）。
 密钥可用环境变量：`FEISHU_APP_ID / FEISHU_APP_SECRET / DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET`。
 
-## 指令（IM 里发）
-| 指令 | 作用 |
-|---|---|
-| 直接发文字 | 转发到当前绑定任务，回复自动推回（长于 20s 先提示"仍在处理中"） |
-| `/tasks [hark\|muse]` | 列出 hark 项目 + muse side chats（带编号） |
-| `/use <编号>` · `/use <site> <任务名>` · `/use <site> <URL>` | 切换当前会话绑定的任务（深链可直达线程） |
-| `/cur` | 当前绑定 + 页面位置 + 最近消息 |
-| `/status` | Browse relay / 扩展 / 标签页状态 |
-| `/help` | 帮助 |
-
-每个飞书 `chat_id`（话题群再带 `root_id`）/ 钉钉 `conversationId` 各自独立绑定，默认 `defaultTask`。
+## 指令（IM 里发）— 阶段 3 待移植
+飞书 / 钉钉通道（`/tasks` `/use` `/cur` `/status` 等）在 Node 版里已实现并验证，**Rust 版尚未移植**（`config.yaml` 里的 `channels:` 段保留，移植后直接生效）。
 
 ## 结构
 ```
-src/
-  browse.ts          Browse relay HTTP 客户端（call / snapshot / click / fillSubmit / eval / ensureTab）
-  adapters/
-    types.ts         SiteAdapter 接口 + 文本清洗
-    pages.ts         页内 JS 加载器：读 page/ 目录，{{name}}→JSON 字面量，{{=name}}→原样插入
-    hark.ts          hark.com：主 chat / 项目抽屉 / 转录截断到输入框 / 当前项目名
-    muse.ts          muse.ai：keepVisible 后台渲染 / side chats 面板 / [role=log] 转录
-page/                 页内 JS（在浏览器页面里执行，Hub 只当字符串发送；站点改版改这里，不用改 TS）
-  _shared/           公共片段：_rich（markdown 消毒）_choices / _pick_scroller / _text_walk
-  muse/ hark/        一个文件一个动作：list_tasks / read_transcript / activity / open_side_chat …
-                     写法 = 浏览器看到的原文（正则 \s 单反斜杠，不要像模板字符串那样双写）
-  tracker.ts         完成判定：用户消息后有新文本 + 未在生成 + 长度连续 N 次不变
-  router.ts          会话 → (site, task) 绑定、任务索引
-  hub.ts             指令解析 + 消息流（每会话串行 + 每站点互斥：一个标签页同一时刻只被一个会话驱动）
-  channels/
-    console.ts       本地 CLI
-    feishu.ts        飞书 WS 长连接（@larksuiteoapi/node-sdk）
-    dingtalk.ts      钉钉 Stream（dingtalk-stream，sessionWebhook 回复）
-  config.ts / index.ts
-rs/hub/               Rust 版（一个 exe 两个角色）：supervisor.rs + browse/pages/adapter/muse/hark/hub/session/web
+rs/hub/src/
+  main.rs        角色分流：--hub = hub；其它 = supervisor
+  supervisor.rs  单实例 :3221、30 s health、退避重启、应用更新（.new/.update 换文件）
+  update.rs      版本、GitHub Releases 检查、下载解压、给 supervisor 留标记
+  browse.rs      Browse relay HTTP 客户端：per-tab 串行链、busy 重试、卡死标签页恢复、relay 拉起
+  pages.rs       页内 JS 加载器：读 page/ 目录（热重载），{{name}}→JSON 字面量，{{=name}}→原样插入
+  adapter.rs     SiteAdapter trait + 共享助手（cleanText / parseDisplayTime / wait_for）
+  muse.rs hark.rs  两个站点的 adapter：列表/打开/发送确认/转录/状态/decide/改名归档删除
+  hub.rs         每站点互斥锁、审批登记、wait_reply 完成判定、事件总线（SSE）
+  session.rs     任务缓存 60 s、open 超越、签名 unchanged 读取、5 s 活动缓存
+  web.rs         18 个 /api/* 路由 + SSE（重放后发 live 标记）
+page/            页内 JS（浏览器里执行，hub 只当字符串发送；站点改版改这里，不用重编）
+  _shared/       _rich（markdown 消毒）_choices _pick_scroller _text_walk
+  muse/ hark/    一个文件一个动作：list_tasks / read_transcript / activity / open_side_chat …
+public/index.html  控制台（单文件）
+scripts/         AgentBridge.vbs、install-startup.mjs
+test/console_smoke.py   Playwright 冒烟（AGENT_BRIDGE_URL / AGENT_BRIDGE_WEB_TOKEN 指向任一 hub）
 ```
-
-## 已验证（2026-12-07）
-- hark：列项目、切项目、发消息→秒回、转录读取、当前项目名
-- muse：后台标签 `keepVisible` 渲染、列 side chats、按名/URL 切换线程、发消息→秒回
-- 控制台通道端到端：`/use muse <thread-url>` → ping → `pong`
+消息 id 用与 Node 版相同的 FNV-1a + base36 和同样的时间解析，所以两个 hub 的转录 id 逐一相同，控制台缓存通用。
 
 ## 已知限制 / 待做
-- 完成判定：文本静默 3 次轮询（9s）；hark 的 "Read" 已读回执和页眉项目名已从回复文本中剔除。长回复中途停顿 >9s 会提前判定（待加 Stop 按钮识别）
-- 钉钉回复走 `sessionWebhook`（约 2 小时有效）；超长任务需改为 robot API 主动发送
-- 附件：转录中的附件已展示；下载/预览（hark + muse）与上传（控制台 📎，多文件，可只传文件不写文字）均已实现
-- 分屏：同站两个任务同时实时显示需要第二个 Browse 标签页（一个页面一次只显示一个任务）；跨站（hark+muse）已天然可以。第二阶段按“每个面板一个标签页”实现
-- `/stop`、飞书卡片点选切换、Firefox（Browse BiDi）未实现
-- Web 控制台 token 每次启动随机；需固定时配置 `web.token`
-- hark `/tasks` 会短暂跳到上次项目页再跳回（抽屉的副作用）
+- **IM 通道未移植**（见上）；`/mcp`、附件下载、主动通知轮询、孤儿标签页提醒也待移植
+- 完成判定：文本静默 3 次轮询；长回复中途停顿 >9 s 会提前判定
+- 同站两个任务同时实时显示需要第二个标签页；跨站天然可以
+- Windows 二进制；源码跨平台但 supervisor 的 netstat/taskkill 是 Windows 专用

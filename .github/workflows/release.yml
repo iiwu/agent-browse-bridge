@@ -1,0 +1,75 @@
+name: release
+
+# Builds agent-bridge.exe (supervisor + hub in one) on every push and on tags; a `v*` tag also publishes a GitHub
+# Release with agent-bridge-<ver>-windows-x86_64.zip — the asset the hub's self-update downloads
+# (update.rs looks for a name ending in "windows-x86_64.zip").
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable@master
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rs/hub -> target
+
+      - name: Build (release)
+        working-directory: rs/hub
+        run: cargo build --release --locked
+
+      - name: Version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else echo "version=$(grep -m1 '^version' rs/hub/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Smoke: the binary answers --hub on a scratch port
+        shell: bash
+        run: |
+          mkdir -p smoke/public && cp -r public smoke/ && cp -r page smoke/ 2>/dev/null || true
+          cp config.yaml.example smoke/config.yaml
+          ( cd smoke && AGENT_BRIDGE_PORT=3299 ../rs/hub/target/release/agent-bridge.exe --hub > hub.out 2>&1 & )
+          for i in $(seq 1 30); do sleep 1; curl -fsS -m 2 http://127.0.0.1:3299/api/health && break; done
+          curl -fsS -m 5 http://127.0.0.1:3299/api/health || { cat smoke/hub.out; exit 1; }
+
+      - name: Package
+        shell: bash
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          mkdir -p dist
+          cp rs/hub/target/release/agent-bridge.exe dist/
+          cp -r page dist/page
+          cp -r public dist/public
+          cp config.yaml.example dist/config.yaml
+          cp scripts/AgentBridge.vbs scripts/install-startup.mjs dist/
+          printf '# agent-bridge %s\n\nagent-bridge.exe is both the supervisor (no arguments) and the hub (--hub).\nSee README.md: `node scripts/install-startup.mjs` installs the logon autostart (needs Node only for that script).\n' "$VER" > dist/README.txt
+          ( cd dist && zip -r "../agent-bridge-${VER}-windows-x86_64.zip" . )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-bridge-${{ steps.ver.outputs.version }}-windows-x86_64
+          path: dist/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: agent-bridge-*-windows-x86_64.zip
+          generate_release_notes: true

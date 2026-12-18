@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::update;
 use std::{env, thread};
 
 const HEALTH_MS: u64 = 30_000;
@@ -76,6 +77,24 @@ impl Supervisor {
 
         self.start(&mut child, &mut started_at);
         loop {
+            // A pending update (the hub dropped <exe>.update): swap the new binary in and restart the hub with it.
+            // On Windows a running exe cannot be overwritten, but it CAN be renamed: the old file moves aside, the new
+            // one takes its name, the hub restarts from the new file. The supervisor itself keeps running from the
+            // renamed file until the next logon.
+            if let Some(exe) = env::current_exe().ok() {
+                if update::pending_marker(&exe).is_some() {
+                    if let Some(c) = child.as_mut() { if !has_exited(c) { kill_tree(c.id()); } }
+                    let _ = child.as_mut().map(|c| c.wait());
+                    child = None;
+                    match apply_update(&exe) {
+                        Ok(v) => self.log(&format!("updated to {v}; restarting hub")),
+                        Err(e) => { self.log(&format!("update failed: {e}")); let _ = std::fs::remove_file(exe.with_extension("update")); }
+                    }
+                    thread::sleep(Duration::from_millis(500));
+                    self.start(&mut child, &mut started_at);
+                    continue;
+                }
+            }
             if STOPPING.load(Ordering::SeqCst) {
                 self.log("supervisor stopping");
                 if let Some(c) = child.as_mut() {
@@ -258,6 +277,21 @@ fn split_cmd(cmd: &str) -> Vec<String> {
     }
     if !cur.is_empty() { out.push(cur); }
     out
+}
+
+/// `<exe>.new` + `<exe>.update` -> the new binary at `<exe>` (old one renamed to `<exe>.old`, removed on success).
+fn apply_update(exe: &Path) -> std::result::Result<String, String> {
+    let new = exe.with_extension("new.exe");
+    let old = exe.with_extension("old.exe");
+    let marker = exe.with_extension("update");
+    let version = std::fs::read_to_string(&marker).unwrap_or_default().trim().to_string();
+    if !new.exists() { return Err("no .new binary".into()); }
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old).map_err(|e| format!("move old aside: {e}"))?;
+    match std::fs::rename(&new, exe) {
+        Ok(()) => { let _ = std::fs::remove_file(&old); let _ = std::fs::remove_file(&marker); Ok(if version.is_empty() { "?".into() } else { version }) }
+        Err(e) => { let _ = std::fs::rename(&old, exe); Err(format!("move new in: {e}")) }
+    }
 }
 
 fn has_exited(c: &mut Child) -> bool {

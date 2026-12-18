@@ -13,6 +13,7 @@ mod pages;
 mod session;
 mod supervisor;
 mod types;
+mod update;
 mod web;
 
 use adapter::{AdapterContext, SiteAdapter};
@@ -83,6 +84,24 @@ async fn run() -> Result<()> {
     }
     let tracker = { let t = cfg.tracker(); types::TrackerOptions { poll_ms: t.poll_ms, quiet_polls: t.quiet_polls, timeout_ms: t.timeout_ms } };
     let hub = hub::Hub::new(adapters, tracker, bus.clone());
+    let updater = update::Updater::new();
+    (log)(format!("agent-bridge {} (latest release: github.com/{}/releases)", update::CURRENT, update::REPO));
+    {
+        // Check for a newer release at startup (after 30 s, so the console is up first) and every 6 h.
+        let u = updater.clone();
+        let l = log.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            loop {
+                match u.check().await {
+                    Ok(Some((tag, _))) if update::newer(&tag, update::CURRENT) => l(format!("update available: {tag} (running {})", update::CURRENT)),
+                    Ok(_) => {}
+                    Err(e) => l(format!("update check failed: {e}")),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+            }
+        });
+    }
     let sessions = session::Sessions::new(hub.clone());
 
     // Heartbeat: every N minutes probe each site and reopen a hung tab (src/index.ts heartbeat).
@@ -101,7 +120,7 @@ async fn run() -> Result<()> {
     let host = web.host.clone().unwrap_or_else(|| "127.0.0.1".into());
     let port = std::env::var("AGENT_BRIDGE_PORT").ok().and_then(|p| p.parse().ok()).or(web.port).unwrap_or(3220);
     let web_token = web.token.clone().or_else(|| std::env::var("AGENT_BRIDGE_WEB_TOKEN").ok()).unwrap_or_else(|| format!("tk-{}", rand_suffix()));
-    let deps = Arc::new(web::WebDeps { cfg: cfg.clone(), cfg_path: cfg_path.clone(), token: web_token.clone(), hub: hub.clone(), sessions: sessions.clone(), browse: browse.clone(), started_at, public_dir: root.join("public"), sites: sites_out });
+    let deps = Arc::new(web::WebDeps { cfg: cfg.clone(), cfg_path: cfg_path.clone(), token: web_token.clone(), hub: hub.clone(), sessions: sessions.clone(), browse: browse.clone(), started_at, public_dir: root.join("public"), sites: sites_out, updater: updater.clone() });
     let addr: std::net::SocketAddr = format!("{host}:{port}").parse()?;
     (log)(format!("config: {}", cfg_path.display()));
     (log)(format!("web console: http://127.0.0.1:{port}/#token={web_token}"));

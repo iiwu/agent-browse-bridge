@@ -1,5 +1,2 @@
-# In-page scripts and their baselines are compared byte for byte: keep LF everywhere.
+# In-page scripts are sent to the browser byte for byte: keep LF.
 page/**/*.js text eol=lf
-test/fixtures/*.json text eol=lf
-src/**/*.ts text eol=lf
-*.mjs text eol=lf

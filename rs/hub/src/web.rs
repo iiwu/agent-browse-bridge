@@ -31,6 +31,7 @@ pub struct WebDeps {
     pub started_at: std::time::Instant,
     pub public_dir: PathBuf,
     pub sites: Vec<(String, String, Option<String>)>, // (site, tab, browser)
+    pub updater: Arc<crate::update::Updater>,
 }
 
 pub async fn serve(deps: Arc<WebDeps>, addr: SocketAddr, log: Arc<dyn Fn(String) + Send + Sync>) -> Result<()> {
@@ -109,6 +110,19 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     }
     if method == Method::GET && path == "/api/status" {
         return Ok(jresp(StatusCode::OK, status(&deps).await));
+    }
+    if method == Method::GET && path == "/api/version" {
+        // Force a fresh check (the console's "check for updates" button).
+        let u = deps.updater.clone();
+        let _ = u.check().await;
+        return Ok(jresp(StatusCode::OK, u.snapshot()));
+    }
+    if method == Method::POST && path == "/api/update" {
+        // Download the latest release and hand it to the supervisor, which swaps it in and restarts the hub.
+        return Ok(match deps.updater.install().await {
+            Ok(v) => jresp(StatusCode::OK, json!({ "ok": true, "installing": v, "note": "supervisor restarts the hub into the new version" })),
+            Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
+        });
     }
     if method == Method::GET && path == "/api/tasks" {
         if q.get("cached").map(|v| v == "1").unwrap_or(false) {
@@ -246,6 +260,7 @@ async fn status(deps: &WebDeps) -> Value {
     let sites: Vec<Value> = deps.sites.iter().map(|(s, t, b)| json!({"site": s, "tab": t, "browser": b})).collect();
     json!({
         "uptimeSec": deps.started_at.elapsed().as_secs(),
+        "version": deps.updater.snapshot(),
         "relay": relay,
         "channels": [],
         "tabs": null,
