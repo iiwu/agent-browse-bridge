@@ -32,6 +32,12 @@ pub struct Updater {
 }
 
 impl Updater {
+    /// The supervisor's verdict on the last install, from <exe>.update-result ("error <why>" is what we surface).
+    fn apply_error(&self) -> Option<String> {
+        let t = std::fs::read_to_string(self.exe.with_extension("update-result")).ok()?;
+        let t = t.trim();
+        if let Some(e) = t.strip_prefix("error ") { Some(format!("supervisor could not apply the update: {e}")) } else { None }
+    }
     pub fn new() -> Arc<Self> {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-bridge.exe"));
         Arc::new(Updater { state: parking_lot::Mutex::new(UpdateState::default()), exe, token: parking_lot::Mutex::new(std::env::var("AGENT_BRIDGE_RELEASE_TOKEN").unwrap_or_default()) })
@@ -45,7 +51,9 @@ impl Updater {
             "latest": s.latest,
             "newer": newer,
             "checking": s.checking,
-            "error": s.error,
+            "error": s.error.clone().or_else(|| self.apply_error()),
+            // What the supervisor did with the last install (a failed swap is otherwise invisible from here).
+            "applyError": self.apply_error(),
             "checkedAt": s.checked_at,
             "installing": s.installing,
             "repo": format!("https://github.com/{REPO}"),

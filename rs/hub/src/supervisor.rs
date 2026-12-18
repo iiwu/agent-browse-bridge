@@ -89,8 +89,13 @@ impl Supervisor {
                     let _ = child.as_mut().map(|c| c.wait());
                     child = None;
                     match apply_update(&exe) {
-                        Ok(v) => self.log(&format!("updated to {v}; restarting hub")),
-                        Err(e) => { self.log(&format!("update failed: {e}")); let _ = std::fs::remove_file(exe.with_extension("update")); }
+                        Ok(v) => { self.log(&format!("updated to {v}; restarting hub")); let _ = std::fs::write(exe.with_extension("update-result"), format!("ok {v}\n")); }
+                        Err(e) => {
+                            self.log(&format!("update failed: {e}"));
+                            // Leave the reason where the hub can show it (status.version.error) — the supervisor log is invisible from the console.
+                            let _ = std::fs::write(exe.with_extension("update-result"), format!("error {e}\n"));
+                            let _ = std::fs::remove_file(exe.with_extension("update"));
+                        }
                     }
                     thread::sleep(Duration::from_millis(500));
                     self.start(&mut child, &mut started_at);
@@ -296,7 +301,7 @@ fn apply_update(exe: &Path) -> std::result::Result<String, String> {
     match std::fs::rename(&new, exe) {
         Ok(()) => {
             let _ = std::fs::remove_file(&old); let _ = std::fs::remove_file(&marker);
-            if let Err(e) = sync_assets(exe) { return Err(format!("assets: {e}")); }
+            if let Err(e) = sync_assets(exe) { /* the binary is in; stale assets are survivable — the next update retries */ let _ = std::fs::write(exe.with_extension("assets-error"), format!("{e}\n")); }
             Ok(if version.is_empty() { "?".into() } else { version })
         }
         Err(e) => { let _ = std::fs::rename(&old, exe); Err(format!("move new in: {e}")) }
