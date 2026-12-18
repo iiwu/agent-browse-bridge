@@ -839,7 +839,7 @@
     $('#taskIm').textContent = imBindingsOf(t).length ? 'IM：' + imBindingsOf(t).join(', ') : '';
     // Same messages, same flags => keep the DOM (and the user's selection); only the live typing label may move.
     const aw = tx.showing ? awaiting.get(chatKeyOf(t)) : null;
-    const key = JSON.stringify([collapseEnabled, tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', !!aw, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval])]);
+    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', !!aw, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval])]);
     if (tx.__key === key) {
       const lv = convEl.querySelector('.typing .live');
       if (lv) lv.textContent = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
@@ -851,7 +851,7 @@
     convEl.innerHTML = '';
     const col = document.createElement('div'); col.className = 'txcol';
     if (!tx.showing || tx.opening) {
-      const b = document.createElement('div'); b.className = 'banner'; b.innerHTML = tx.opening ? '<span>正在让浏览器页面切换到这个任务…</span>' : `<span>浏览器页面当前显示的是该站的另一个任务。</span><button class="ghost sm">切回此任务</button>`;
+      const b = document.createElement('div'); b.className = 'banner'; b.innerHTML = tx.opening ? (nodeOf(selected?.site || '') ? `<span>正在通过 <b>${esc(peerName(nodeOf(selected.site)))}</b> 的浏览器打开这个会话…</span>` : '<span>正在让浏览器页面切换到这个任务…</span>') : `<span>浏览器页面当前显示的是该站的另一个任务。</span><button class="ghost sm">切回此任务</button>`;
       const bb = b.querySelector('button'); if (bb) bb.onclick = () => selectTask(t); col.appendChild(b);
     }
     if (tx.hasMoreOlder) { const lm = document.createElement('div'); lm.className = 'loadmore'; lm.textContent = tx.loading ? '加载更早的消息…' : '↑ 加载更早的消息'; lm.onclick = () => loadOlder(); col.appendChild(lm); }
@@ -1127,7 +1127,8 @@
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (!selected || !document.querySelector('#tab-debug.active')) return;
-    const every = awaiting.has(chatKeyOf(selected)) ? 3000 : 5000;
+    // A remote site costs a round trip to the peer hub on every poll; 8 s when idle, 3 s while a reply is awaited.
+    const every = awaiting.has(chatKeyOf(selected)) ? 3000 : (nodeOf(selected.site) ? 8000 : 5000);
     if (Date.now() - lastPoll >= every) { lastPoll = Date.now(); readTx(); }
   }, 1000);
 

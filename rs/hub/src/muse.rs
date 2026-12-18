@@ -378,7 +378,12 @@ impl SiteAdapter for MuseAdapter {
         let (b, i, _) = self.name_parts(&task.name);
         let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i}).to_string())])?;
         let opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
-        if opened.as_str() != Some("ok") || r.is_none() { bail!("muse: side chat \"{}\" not found", task.name); }
+        if opened.as_str() != Some("ok") || r.is_none() {
+            // Keep the diagnosis in the hub log: which lookup failed and what the DOM holds (site layout changes show up here).
+            let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
+            (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
+            bail!("muse: side chat \"{}\" not found", task.name);
+        }
         self.base().wait_for(|| async { Ok(self.base().url().await?.contains("/thread/")) }, 15_000, false).await?;
         let url = self.base().url().await?;
         self.thread_urls.lock().insert(task.name.clone(), url);

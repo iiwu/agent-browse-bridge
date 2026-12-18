@@ -150,7 +150,8 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
                 // The peer's placeholder: answer with its sites under node-qualified keys (and NOT the placeholder
                 // itself, so the console drops the "@node" entry and paints the real groups).
                 let mut out = std::collections::BTreeMap::new();
-                match deps.fed.call_timeout(node, "GET", "tasks", None, Some(std::time::Duration::from_secs(45))).await {
+                let peer_path = if refresh { "tasks?refresh=1" } else { "tasks" };
+                match deps.fed.call_timeout(node, "GET", peer_path, None, Some(std::time::Duration::from_secs(45))).await {
                     Ok(v) => if let Some(m) = v.as_object() {
                         for (s, e) in m { if is_own_site_key(s) {
                             let tasks: Vec<crate::types::Task> = e["tasks"].as_array().map(|a| a.iter().filter_map(|t| serde_json::from_value(t.clone()).ok()).collect()).unwrap_or_default();
