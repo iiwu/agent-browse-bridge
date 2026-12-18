@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "agent-bridge-hub"
+name = "agent-bridge"
 version = "0.2.0"
 dependencies = [
  "anyhow",

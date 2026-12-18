@@ -27,13 +27,16 @@ npm test                 # tsc + 控制台脚本语法 + 逻辑/页内脚本基�
 
 ### Rust hub（阶段 2，并行验证中）
 ```sh
-cd rs/hub && cargo build --release
-AGENT_BRIDGE_PORT=3222 ./rs/hub/target/release/agent-bridge-hub.exe   # 读同一份 config.yaml / page/ / public/
+cd rs/hub && cargo build --release                 # -> agent-bridge.exe（supervisor + hub）
+./rs/hub/target/release/agent-bridge.exe --hub      # 只跑 hub（AGENT_BRIDGE_PORT=3222 可与 Node 并行）
 ```
 与 Node hub 同契约（18 个 `/api/*` 路由 + SSE、同一份 `index.html`、同一份页内 JS），**消息 id 逐一相同**（同一个 FNV-1a + 同一个 parseDisplayTime），所以控制台的 localStorage 缓存两边通用。实测：4 个站点列表与转录与 Node 完全一致，`/api/ask` 往返 21s，内存 **Node 77.9 MB → Rust 7.9 MB**。
 未移植：飞书/钉钉通道、`/mcp`、附件下载、主动通知轮询、孤儿标签页提醒。两套并跑期间 Node hub 仍在 3220。
 
 ### 开机自启（Windows）
+`scripts/agent-bridge.exe` 是**一个二进制、两个角色**：不带参数 = supervisor（单实例锁 :3221，30 s 健康检查，挂了重启），
+`--hub` = hub 本体。supervisor 默认 spawn 自己的 `--hub`；`scripts/hub-cmd.txt` 非空时改为守护文件里写的命令
+（过渡期指向 Node hub，**清空该文件即切到 Rust hub**）。
 ```sh
 node scripts/install-startup.mjs      # 把 scripts/AgentBridge.vbs 复制到 Startup，旁边放两个小文件：
                                       #   agent-bridge-root.txt = 本仓库路径（搬目录后重跑一次即可）
@@ -226,6 +229,7 @@ page/                 页内 JS（在浏览器页面里执行，Hub 只当字符
     feishu.ts        飞书 WS 长连接（@larksuiteoapi/node-sdk）
     dingtalk.ts      钉钉 Stream（dingtalk-stream，sessionWebhook 回复）
   config.ts / index.ts
+rs/hub/               Rust 版（一个 exe 两个角色）：supervisor.rs + browse/pages/adapter/muse/hark/hub/session/web
 ```
 
 ## 已验证（2026-12-07）

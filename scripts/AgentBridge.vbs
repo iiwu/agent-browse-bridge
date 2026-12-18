@@ -1,5 +1,5 @@
-' agent-bridge: start the hub supervisor hidden at logon. Prefers scripts/agent-bridge-supervisor.exe (Rust, ~4 MB);
-' falls back to scripts/supervisor.mjs (Node) when the binary is missing. Both keep the hub running.
+' agent-bridge: start the hub supervisor hidden at logon. Prefers scripts/agent-bridge.exe (Rust, one binary: the
+' supervisor spawns itself with --hub); falls back to scripts/supervisor.mjs (Node) when the binary is missing.
 ' Installed copy: %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AgentBridge.vbs
 Set sh = CreateObject("WScript.Shell")
 ' Paths come from this script's own location, so the checkout can live anywhere: the installed copy in Startup is a
@@ -13,9 +13,11 @@ Else
   root = fso.GetParentFolderName(here) ' running from <checkout>\scripts
 End If
 sh.CurrentDirectory = root
-sup = root & "\scripts\agent-bridge-supervisor.exe"
+sup = root & "\scripts\agent-bridge.exe"
 If fso.FileExists(sup) Then
   sh.CurrentDirectory = root
+  ' Which hub the supervisor guards: it reads `hub-cmd.txt` next to this script (see scripts/install-startup.mjs);
+  ' without that file it spawns ITSELF with --hub.
   cmd = Chr(34) & sup & Chr(34) & " --foreground"
   sh.Run cmd, 0, False
 Else

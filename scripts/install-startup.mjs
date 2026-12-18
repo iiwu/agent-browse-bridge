@@ -16,27 +16,28 @@ const files = {
   vbs: join(startup, 'AgentBridge.vbs'),
   root: join(startup, 'agent-bridge-root.txt'),
   helium: join(startup, 'helium-exe.txt'),
+  hubCmd: join(startup, 'hub-cmd.txt'),
 };
 
 if (process.argv.includes('--uninstall')) {
   for (const f of Object.values(files)) if (existsSync(f)) rmSync(f);
-  console.log('removed Startup entries (AgentBridge.vbs, agent-bridge-root.txt, helium-exe.txt)');
+  console.log('removed Startup entries (AgentBridge.vbs, agent-bridge-root.txt, helium-exe.txt, hub-cmd.txt)');
   process.exit(0);
 }
 
 if (process.platform !== 'win32') { console.error('Windows only'); process.exit(1); }
-// The Rust supervisor: build it if cargo is available and the source is newer than the binary, then keep a copy
-// next to the VBS (which prefers it over the Node fallback).
-const rsDir = join(root, 'rs');
-const exe = join(root, 'scripts', 'agent-bridge-supervisor.exe');
+// The Rust binary (supervisor + --hub in one): build it if cargo is available and the source is newer than the
+// copy, then keep it next to the VBS (which prefers it over the Node fallback).
+const rsDir = join(root, 'rs', 'hub');
+const exe = join(root, 'scripts', 'agent-bridge.exe');
 if (existsSync(rsDir) && spawnSync('cargo', ['--version'], { stdio: 'ignore' }).status === 0) {
   const stale = !existsSync(exe) || mtimesNewer(join(rsDir, 'src'), exe);
   if (stale) {
     console.log('building Rust supervisor (cargo build --release)...');
     const r = spawnSync('cargo', ['build', '--release'], { cwd: rsDir, stdio: 'inherit' });
     if (r.status === 0) {
-      copyFileSync(join(rsDir, 'target', 'release', 'agent-bridge-supervisor.exe'), exe);
-      console.log('  -> scripts/agent-bridge-supervisor.exe');
+      copyFileSync(join(rsDir, 'target', 'release', 'agent-bridge.exe'), exe);
+      console.log('  -> scripts/agent-bridge.exe (supervisor + hub in one)');
     } else console.log('  cargo build failed; the Node supervisor fallback will be used');
   }
 }
@@ -58,7 +59,17 @@ if (!helium) {
 if (helium) writeFileSync(files.helium, helium + '\r\n');
 else if (existsSync(files.helium)) rmSync(files.helium);
 
+// Which hub the Rust supervisor guards. During the transition: the Node hub (validated, in daily use). The Rust hub
+// (same exe, --hub) is switched on by emptying this file. An existing file is kept as is.
+if (!existsSync(files.hubCmd)) {
+  const node = join(process.env['ProgramFiles'] || 'C:\\Program Files', 'nodejs', 'node.exe');
+  writeFileSync(files.hubCmd, '"' + node + '" --import tsx src/index.ts\r\n');
+}
+// The supervisor reads it next to the executable.
+if (existsSync(files.hubCmd)) copyFileSync(files.hubCmd, join(root, 'scripts', 'hub-cmd.txt'));
+
 console.log('Startup:');
-console.log('  AgentBridge.vbs        <- scripts/AgentBridge.vbs' + (existsSync(join(root, 'scripts', 'agent-bridge-supervisor.exe')) ? ' (Rust supervisor)' : ' (Node supervisor fallback)'));
+console.log('  AgentBridge.vbs        <- scripts/AgentBridge.vbs' + (existsSync(join(root, 'scripts', 'agent-bridge.exe')) ? ' (Rust: supervisor + hub)' : ' (Node fallback)'));
 console.log('  agent-bridge-root.txt  -> ' + root);
 console.log('  helium-exe.txt         -> ' + (helium || '(none: Helium not started by the script)'));
+console.log('  hub-cmd.txt            -> ' + readFileSync(files.hubCmd, 'utf8').trim() + '   (empty = the Rust hub)');

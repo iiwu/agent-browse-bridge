@@ -1,5 +1,8 @@
-//! agent-bridge hub (Rust). Same config.yaml, page/ scripts and web console as the Node hub; listens on its own port
-//! so both can run side by side while the Rust hub is validated.
+//! agent-bridge (Rust). One executable, two roles:
+//!   agent-bridge.exe           supervisor: keeps the hub alive from logon (single instance on 127.0.0.1:3221)
+//!   agent-bridge.exe --hub     the hub: same config.yaml, page/ scripts and web console as the Node hub
+//! The supervisor spawns `--hub` as a child (or AGENT_BRIDGE_HUB_CMD for a foreign hub) and watches /api/health.
+#![windows_subsystem = "windows"]
 mod adapter;
 mod browse;
 mod config;
@@ -8,6 +11,7 @@ mod hub;
 mod muse;
 mod pages;
 mod session;
+mod supervisor;
 mod types;
 mod web;
 
@@ -20,8 +24,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn main() -> Result<()> {
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    rt.block_on(async { run().await })
+    // Role by argument: `--hub` is the hub (also what the supervisor spawns); anything else is the supervisor.
+    if std::env::args().skip(1).any(|a| a == "--hub") {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(async { run().await });
+    }
+    supervisor::run_supervisor();
+    Ok(())
 }
 
 fn log_fn() -> Arc<dyn Fn(String) + Send + Sync> {

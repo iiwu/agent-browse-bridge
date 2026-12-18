@@ -1,13 +1,13 @@
 [package]
-name = "agent-bridge-hub"
+name = "agent-bridge"
 version = "0.2.0"
 edition = "2021"
-description = "agent-bridge hub core in Rust: drives hark.com / muse.ai through the Browse relay, task-centric sessions, web console"
+description = "agent-bridge in Rust: one executable, two roles — supervisor (keeps the hub alive from logon) and hub (drives hark.com / muse.ai through the Browse relay)"
 license = "MIT"
 publish = false
 
 [[bin]]
-name = "agent-bridge-hub"
+name = "agent-bridge"
 path = "src/main.rs"
 
 [dependencies]

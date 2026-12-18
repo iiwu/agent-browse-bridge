@@ -1,13 +1,14 @@
-//! agent-bridge supervisor: keeps the hub alive from logon. Started hidden by the Startup shortcut (AgentBridge.vbs).
-//!   agent-bridge-supervisor.exe [--foreground]
-//! - single instance: listens on 127.0.0.1:3221; a second copy exits at once
-//! - runs `node --import tsx src/index.ts` (cwd = project root), stdout/stderr appended to logs/hub-YYYY-MM-DD.log
+//! Supervisor role of the agent-bridge binary: keeps the hub alive from logon. Started hidden by the Startup
+//! shortcut (AgentBridge.vbs) with no arguments; the same executable with `--hub` is the hub itself.
+//!   agent-bridge.exe              supervisor (single instance on 127.0.0.1:3221)
+//!   agent-bridge.exe --hub        the hub (spawned by the supervisor; also runnable by hand)
+//! - runs the hub as a child (this exe with --hub, or AGENT_BRIDGE_HUB_CMD for a foreign hub such as the Node one),
+//!   stdout/stderr appended to logs/hub-YYYY-MM-DD.log
 //! - restarts the hub when it exits (10 s later, up to 60 s after rapid crashes)
 //! - kills and restarts a hub that fails GET /api/health three times in a row (checked every 30 s), also one it did
 //!   not start itself (a hub that was already running when the supervisor came up)
 //! - Ctrl+C / close takes the hub down with it
-//! Same contract as scripts/supervisor.mjs, which it replaces.
-#![windows_subsystem = "windows"]
+//! Same contract as the Node supervisor it replaces.
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -23,7 +24,7 @@ const LOCK_PORT: u16 = 3221;
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
-fn main() {
+pub fn run_supervisor() {
     let foreground = env::args().any(|a| a == "--foreground");
     let root = env::var("AGENT_BRIDGE_ROOT").map(PathBuf::from).unwrap_or_else(|_| default_root());
     let port: u16 = env::var("AGENT_BRIDGE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3220);
@@ -164,15 +165,36 @@ impl Supervisor {
 
     fn start(&self, child: &mut Option<Child>, started_at: &mut Instant) {
         let log = self.hub_log();
-        self.log(&format!("started hub -> logs/{}", format!("hub-{}.log", date_today())));
-        let c = Command::new("node")
-            .args(["--import", "tsx", "src/index.ts"])
-            .current_dir(&self.root)
+        let what = hub_command().map(|c| format!("hub ({c})")).unwrap_or_else(|| "hub (--hub)".into());
+        self.log(&format!("started {what} -> logs/{}", format!("hub-{}.log", date_today())));
+        let hub_cmd = hub_command();
+        let c = match hub_cmd {
+            Some(cmd) => {
+                // A foreign hub, e.g. `"C:\Program Files\nodejs\node.exe" --import tsx src/index.ts`:
+                // whitespace-split, with double-quoted groups kept together.
+                let parts = split_cmd(&cmd);
+                let mut it = parts.into_iter();
+                let mut c = Command::new(it.next().unwrap_or_else(|| "node".into()));
+                c.args(it);
+                c
+            }
+            _ => {
+                // Ourselves, in hub mode. Absolute path so it works from any cwd.
+                let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-bridge.exe"));
+                let mut c = Command::new(exe);
+                c.arg("--hub");
+                c
+            }
+        };
+        let mut c = c;
+        c.current_dir(&self.root)
             .env("AGENT_BRIDGE_SUPERVISED", "1")
+            .env("AGENT_BRIDGE_ROOT", &self.root)
+            .env("AGENT_BRIDGE_PORT", env::var("AGENT_BRIDGE_PORT").unwrap_or_else(|_| "3220".into()))
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone().expect("clone stdout")))
-            .stderr(Stdio::from(log))
-            .spawn();
+            .stderr(Stdio::from(log));
+        let c = c.spawn();
         match c {
             Ok(c) => {
                 self.log(&format!("hub pid {}", c.id()));
@@ -207,6 +229,35 @@ fn healthy(port: u16) -> bool {
         let _ = tx.send(ok);
     });
     matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(true))
+}
+
+/// Which hub to guard: AGENT_BRIDGE_HUB_CMD, else the first line of `hub-cmd.txt` next to this executable (what
+/// the Startup install writes during the transition to the Rust hub); empty = ourselves with --hub.
+fn hub_command() -> Option<String> {
+    if let Ok(c) = env::var("AGENT_BRIDGE_HUB_CMD") {
+        if !c.trim().is_empty() { return Some(c); }
+    }
+    let exe = env::current_exe().ok()?;
+    let f = exe.parent()?.join("hub-cmd.txt");
+    let text = std::fs::read_to_string(f).ok()?;
+    let line = text.lines().next().unwrap_or("").trim().to_string();
+    if line.is_empty() { None } else { Some(line) }
+}
+
+/// Whitespace-split a command line, honouring double-quoted groups ("C:\Program Files\x.exe" is one token).
+fn split_cmd(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    for ch in cmd.chars() {
+        match ch {
+            '"' => in_quote = !in_quote,
+            c if c.is_whitespace() && !in_quote => { if !cur.is_empty() { out.push(std::mem::take(&mut cur)); } }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
 }
 
 fn has_exited(c: &mut Child) -> bool {
