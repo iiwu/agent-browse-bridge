@@ -143,6 +143,18 @@
   .listfoot { padding:8px 16px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
   #tasksAt { font-size:11.5px; }
   .list-empty { padding:20px; text-align:center; color:var(--mut); }
+  /* Version + update: a quiet "v0.2.0" in the header that turns into a pill when a release is newer. */
+  #ver { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; padding:3px 9px; border-radius:999px; border:1px solid transparent; color:var(--mut); white-space:nowrap; }
+  #ver.up { color:var(--acc); border-color:color-mix(in srgb,var(--acc) 45%,var(--line)); background:color-mix(in srgb,var(--acc) 10%,var(--panel)); cursor:pointer; }
+  #ver.busy { opacity:.6; }
+  #ver .ring { width:10px; height:10px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ab-spin .8s linear infinite; display:none; }
+  #ver.busy .ring { display:inline-block; } #ver.busy .vdot { display:none; }
+  #ver .vdot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+  @keyframes ab-spin { to { transform:rotate(360deg); } }
+  #updatebar { display:none; align-items:center; gap:10px; padding:7px 16px; font-size:12.5px; border-bottom:1px solid var(--line); background:color-mix(in srgb,var(--acc) 8%,var(--panel)); }
+  #updatebar.show { display:flex; }
+  #updatebar a { color:var(--acc); }
+  #updatebar button { margin-left:auto; }
   .sitegroup + .sitegroup { margin-top:6px; border-top:1px solid var(--line); }
   .sitegroup .title { display:flex; align-items:center; gap:7px; padding:9px 7px 5px; font-size:12px; font-weight:600; }
   .sitegroup .title .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
