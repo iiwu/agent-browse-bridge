@@ -80,7 +80,10 @@ impl Updater {
         if !resp.status().is_success() { bail!("github: HTTP {}", resp.status()); }
         let v: Value = resp.json().await.map_err(|e| anyhow!("github: {e}"))?;
         let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-        let url = v["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(ASSET)))).and_then(|x| x["browser_download_url"].as_str()).unwrap_or("").to_string();
+        let asset = v["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(ASSET))));
+        // api url (needs the token, works on private repos) > browser_download_url (public only: it 404s on private
+        // regardless of headers). Downloaded with Accept: application/octet-stream, which makes the api url serve bytes.
+        let url = asset.and_then(|x| x["url"].as_str()).or_else(|| asset.and_then(|x| x["browser_download_url"].as_str())).unwrap_or("").to_string();
         if tag.is_empty() || url.is_empty() { bail!("github: release has no {ASSET} asset"); }
         Ok(Some((tag, url)))
     }
@@ -112,7 +115,7 @@ impl Updater {
     async fn install_inner(&self, tag: &str, url: &str) -> Result<String> {
         let client = reqwest_shim()?;
         let token = self.token.lock().clone();
-        let bytes = client.get(url).header("User-Agent", "agent-bridge").bearer_auth(token).send().await.map_err(|e| anyhow!("download: {e}"))?.error_for_status().map_err(|e| anyhow!("download: {e}"))?.bytes().await.map_err(|e| anyhow!("download: {e}"))?;
+        let bytes = client.get(url).header("User-Agent", "agent-bridge").header("Accept", "application/octet-stream").bearer_auth(token).send().await.map_err(|e| anyhow!("download: {e}"))?.error_for_status().map_err(|e| anyhow!("download: {e}"))?.bytes().await.map_err(|e| anyhow!("download: {e}"))?;
         let exe_bytes = extract_exe(&bytes)?;
         let _ = tag;
         let new = self.exe.with_extension("new.exe");
