@@ -74,6 +74,7 @@ async fn run() -> Result<()> {
     let tracker = { let t = cfg.tracker(); types::TrackerOptions { poll_ms: t.poll_ms, quiet_polls: t.quiet_polls, timeout_ms: t.timeout_ms } };
     let hub = hub::Hub::new(adapters, tracker, bus.clone());
     let updater = update::Updater::new();
+    if updater.token.lock().is_empty() { if let Some(t) = cfg.web.as_ref().and_then(|w| w.release_token.as_ref()) { *updater.token.lock() = t.clone(); } }
     (log)(format!("agent-bridge {} (latest release: github.com/{}/releases)", update::CURRENT, update::REPO));
     {
         // Check for a newer release at startup (after 30 s, so the console is up first) and every 6 h.

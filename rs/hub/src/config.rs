@@ -80,6 +80,9 @@ pub struct WebCfg {
     pub host: Option<String>,
     pub port: Option<u16>,
     pub token: Option<String>,
+    /// GitHub token with repo read scope: lets the update check/download work on a private repository.
+    #[serde(rename = "releaseToken")]
+    pub release_token: Option<String>,
 }
 
 impl Config {

@@ -27,12 +27,14 @@ pub struct UpdateState {
 pub struct Updater {
     pub state: parking_lot::Mutex<UpdateState>,
     pub exe: PathBuf,
+    /// GitHub token for a PRIVATE repo (releases/API answer 404 anonymously). Empty = public repo.
+    pub token: parking_lot::Mutex<String>,
 }
 
 impl Updater {
     pub fn new() -> Arc<Self> {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-bridge.exe"));
-        Arc::new(Updater { state: parking_lot::Mutex::new(UpdateState::default()), exe })
+        Arc::new(Updater { state: parking_lot::Mutex::new(UpdateState::default()), exe, token: parking_lot::Mutex::new(std::env::var("AGENT_BRIDGE_RELEASE_TOKEN").unwrap_or_default()) })
     }
 
     pub fn snapshot(&self) -> Value {
@@ -66,14 +68,15 @@ impl Updater {
         match &r {
             Ok(Some((tag, url))) => { s.latest = Some(tag.clone()); s.error = None; }
             Ok(None) => {}
-            Err(e) => s.error = Some(e.to_string()),
+            Err(e) => s.error = Some(if self.token.lock().is_empty() && e.to_string().contains("404") { "github: 404 (private repo? set web.releaseToken)".into() } else { e.to_string() }),
         }
         r
     }
 
     async fn check_inner(&self) -> Result<Option<(String, String)>> {
         let client = reqwest_shim()?;
-        let resp = client.get(format!("https://api.github.com/repos/{REPO}/releases/latest")).header("User-Agent", "agent-bridge").send().await.map_err(|e| anyhow!("github: {e}"))?;
+        let token = self.token.lock().clone();
+        let resp = client.get(format!("https://api.github.com/repos/{REPO}/releases/latest")).header("User-Agent", "agent-bridge").bearer_auth(token).send().await.map_err(|e| anyhow!("github: {e}"))?;
         if !resp.status().is_success() { bail!("github: HTTP {}", resp.status()); }
         let v: Value = resp.json().await.map_err(|e| anyhow!("github: {e}"))?;
         let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
@@ -108,7 +111,8 @@ impl Updater {
 
     async fn install_inner(&self, tag: &str, url: &str) -> Result<String> {
         let client = reqwest_shim()?;
-        let bytes = client.get(url).header("User-Agent", "agent-bridge").send().await.map_err(|e| anyhow!("download: {e}"))?.error_for_status().map_err(|e| anyhow!("download: {e}"))?.bytes().await.map_err(|e| anyhow!("download: {e}"))?;
+        let token = self.token.lock().clone();
+        let bytes = client.get(url).header("User-Agent", "agent-bridge").bearer_auth(token).send().await.map_err(|e| anyhow!("download: {e}"))?.error_for_status().map_err(|e| anyhow!("download: {e}"))?.bytes().await.map_err(|e| anyhow!("download: {e}"))?;
         let exe_bytes = extract_exe(&bytes)?;
         let _ = tag;
         let new = self.exe.with_extension("new.exe");
