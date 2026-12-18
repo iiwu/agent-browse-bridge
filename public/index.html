@@ -219,12 +219,14 @@
   .tag { font-size:10px; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:0 6px; white-space:nowrap; line-height:16px; }
   .tag.im { color:var(--acc); border-color:var(--acc); }
   .tag.remote { color:var(--mut); border-style:dashed; margin-left:4px; vertical-align:middle; }
-  #tab-peers .frow { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
-  #tab-peers input[type=text], #tab-peers input[type=password] { flex:1 1 160px; min-width:120px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:inherit; font:inherit; }
-  #tab-peers input[type=password] { letter-spacing:.4em; font-size:16px; font-family:ui-monospace,Consolas,monospace; flex:0 1 120px; }
-  .pinbox { display:flex; align-items:center; gap:12px; margin-top:10px; padding:10px 12px; border:1px dashed var(--acc); border-radius:8px; background:color-mix(in srgb,var(--acc) 6%,var(--panel)); }
-  .pinbox code { font-size:26px; letter-spacing:.35em; font-family:ui-monospace,Consolas,monospace; color:var(--acc); }
-  #tab-peers .card p { margin:0 0 6px; }
+  #tab-peers .frow { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:nowrap; }
+  #tab-peers input[type=text], #tab-peers input[type=password] { box-sizing:border-box; height:32px; line-height:30px; padding:0 9px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:inherit; font:inherit; font-size:13px; flex:1 1 0; min-width:0; }
+  #tab-peers input:focus { outline:none; border-color:var(--acc); }
+  #tab-peers input[type=password] { letter-spacing:.35em; font-size:15px; font-family:ui-monospace,Consolas,monospace; flex:0 0 104px; text-align:center; }
+  #tab-peers .frow button { flex:none; height:32px; }
+  .pinbox { display:flex; align-items:center; gap:12px; margin-top:10px; padding:8px 12px; border:1px dashed var(--acc); border-radius:8px; background:color-mix(in srgb,var(--acc) 6%,var(--panel)); }
+  .pinbox code { font-size:22px; letter-spacing:.3em; font-family:ui-monospace,Consolas,monospace; color:var(--acc); line-height:1; }
+  #tab-peers .card p { margin:0 0 8px; line-height:1.5; }
   .sitegroup.remote .title .name { color:var(--mut); }
   .banner { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:7px 12px; margin:4px 0; color:var(--mut); display:flex; gap:8px; align-items:center; }
   #notices { position:fixed; z-index:55; right:12px; top:54px; width:min(380px,calc(100% - 24px)); max-height:45vh; overflow:auto; }
@@ -405,14 +407,13 @@
       <div class="card w4">
         <h3>接入其他 bridge</h3>
         <p class="hint">输入对方的 <code>ip:port</code>，这里会显示一个 6 位 PIN；到对方的「节点」页输入这个 PIN 并确认，两边就配对了。</p>
-        <div class="row"><input id="peerAddr" type="text" placeholder="192.168.1.5:3220" autocomplete="off" spellcheck="false"><button class="primary" id="peerPairBtn">生成 PIN</button></div>
+        <div class="frow"><input id="peerAddr" type="text" placeholder="192.168.1.5:3220" autocomplete="off" spellcheck="false"><button class="primary" id="peerPairBtn">生成 PIN</button></div>
         <div id="pairPin" class="pinbox" hidden><span class="hint">PIN</span><code id="pinText"></code><span class="hint" id="pinTtl"></span><button class="ghost sm" id="pinCancel">取消</button></div>
       </div>
       <div class="card w4">
         <h3>接受配对</h3>
         <p class="hint">对方已经输入了本机地址并拿到了 PIN？在这里输入那个 PIN，确认后两边的站点互相可见、可以互发。<b>确认前请认准来源</b>——配对后对方能读写你浏览器里的 muse / hark 会话。</p>
-        <div class="row"><input id="peerJoinAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><input id="peerPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="PIN" autocomplete="off" aria-label="配对 PIN"></div>
-        <div class="row"><button class="primary" id="peerJoinBtn" disabled>确认配对</button></div>
+        <div class="frow"><input id="peerJoinAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><input id="peerPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="PIN" autocomplete="off" aria-label="配对 PIN"><button class="primary" id="peerJoinBtn" disabled>确认配对</button></div>
       </div>
       <div class="card w12">
         <h3>已配对的 bridge<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">断开是双向的：对方那边也会看不到你</span></h3>
