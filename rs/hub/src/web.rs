@@ -152,7 +152,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
                 let mut out = std::collections::BTreeMap::new();
                 match deps.fed.call_timeout(node, "GET", "tasks", None, Some(std::time::Duration::from_secs(45))).await {
                     Ok(v) => if let Some(m) = v.as_object() {
-                        for (s, e) in m { if crate::federate::node_of(s).is_none() && !s.starts_with('@') {
+                        for (s, e) in m { if is_own_site_key(s) {
                             let tasks: Vec<crate::types::Task> = e["tasks"].as_array().map(|a| a.iter().filter_map(|t| serde_json::from_value(t.clone()).ok()).collect()).unwrap_or_default();
                             out.insert(crate::federate::Federate::qualify(s, node), crate::types::TaskListEntry { tasks, error: e["error"].as_str().map(String::from), stale: Some(false) });
                         } }
@@ -185,7 +185,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             match got {
                 Ok(v) => {
                     if let Some(m) = v.as_object() {
-                        for (site, entry) in m { if crate::federate::node_of(site).is_none() && !site.starts_with('@') { lists.insert(crate::federate::Federate::qualify(site, &p.node), serde_json::from_value(entry.clone()).unwrap_or_default()); } }
+                        for (site, entry) in m { if is_own_site_key(site) { lists.insert(crate::federate::Federate::qualify(site, &p.node), serde_json::from_value(entry.clone()).unwrap_or_default()); } }
                     }
                 }
                 Err(e) => { lists.insert(format!("@{}", p.node), crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{} 离线：{e}", p.name)), stale: Some(true) }); }
@@ -383,6 +383,12 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
 
 fn fed_addr(addr: &str) -> String { crate::federate::normalize_addr(addr).unwrap_or_else(|_| addr.to_string()) }
 
+/// True for a site key a peer reports as ITS OWN: `family` or `family@browser`, where the browser segment is not a
+/// 16-hex node id (an older peer build mis-qualifies its own peers' sites as `site@node`; never re-aggregate those).
+fn is_own_site_key(s: &str) -> bool {
+    if s.starts_with('@') || crate::federate::node_of(s).is_some() { return false; }
+    match s.split_once('@') { Some((_, b)) => !(b.len() == 16 && b.bytes().all(|c| c.is_ascii_hexdigit())), None => true }
+}
 fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() { match b { b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char), _ => out.push_str(&format!("%{b:02X}")) } }
