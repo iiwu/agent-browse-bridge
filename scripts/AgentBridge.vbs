@@ -11,10 +11,15 @@ rootFile = fso.BuildPath(here, "agent-bridge-root.txt")
 If fso.FileExists(rootFile) Then
   root = Trim(fso.OpenTextFile(rootFile).ReadLine) ' first line only: VBScript Trim() keeps line breaks
 Else
-  root = fso.GetParentFolderName(here) ' running from <install>
+  ' No root file. Release layout: this copy sits next to the exe at the install root -> root = here.
+  ' Git checkout: this copy is <checkout>\scripts\ (exe next to it, page\ and config one level up) -> root = parent.
+  If fso.FileExists(fso.BuildPath(here, "agent-bridge.exe")) And LCase(fso.GetFileName(here)) <> "scripts" Then
+    root = here
+  Else
+    root = fso.GetParentFolderName(here)
+  End If
 End If
 sh.CurrentDirectory = root
-' exe at the root (install.ps1 / Release zip) or under scripts\ (a git checkout)
 sup = root & "\agent-bridge.exe"
 If Not fso.FileExists(sup) Then sup = root & "\scripts\agent-bridge.exe"
 If fso.FileExists(sup) Then

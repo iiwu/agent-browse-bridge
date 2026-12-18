@@ -25,5 +25,5 @@ Thumbs.db
 __pycache__/
 *.pyc
 
-# Rust supervisor binary: built from rs/ (cargo build --release), copied by scripts/install-startup.mjs
+# Rust supervisor binary: built from rs/ (cargo build --release); the Release zip / install.ps1 ships it at the root
 scripts/*.exe
