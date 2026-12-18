@@ -5,6 +5,7 @@
 #   .\install.ps1 -Uninstall                                                                        (remove autostart)
 #
 # What it does, in order (each step is skipped when already done, so it is safe to re-run):
+#   0. if an agent-bridge is already running, ask whether to stop it first (-Force: stop without asking)
 #   1. put the files in one place (default %LOCALAPPDATA%\agent-bridge; -Dir to choose)
 #   2. make sure browse.exe exists  (official installer: https://opencode.ai/browse/install.ps1)
 #   3. make sure the browse extension is connected in a Chrome-family browser (Edge/Chrome/Helium...),
@@ -17,7 +18,8 @@ param(
   [string]$Version = '',
   [switch]$Uninstall,
   [switch]$NoStart,
-  [switch]$NoAutostart    # everything except the Startup-folder entry (tests, second installs)
+  [switch]$NoAutostart,   # everything except the Startup-folder entry (tests, second installs)
+  [switch]$Force          # stop a running agent-bridge without asking (non-interactive)
 )
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -42,6 +44,30 @@ if ($Uninstall) {
   Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agent-bridge.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Write-Host ""; Write-Host "  Uninstalled. Files in $Dir were left in place (delete by hand if you want)." -ForegroundColor Yellow
   exit 0
+}
+# ---------------------------------------------------------------- 0. a running install must stop first
+# Its exe/page/public are about to be replaced; on Windows a running exe cannot be overwritten. Stop the whole
+# agent-bridge tree (supervisor + --hub) after the user agrees (-Force skips the question).
+$live = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agent-bridge.exe' })
+if ($live.Count -gt 0) {
+  $pids = ($live | ForEach-Object { $_.ProcessId }) -join ', '
+  Write-Host ""
+  Write-Host "  agent-bridge is running (pid $pids) - its exe/page/public are about to be replaced." -ForegroundColor Yellow
+  $go = [bool]$Force
+  if (-not $Force) {
+    $ans = 'n'
+    try { $ans = Read-Host "  Stop it and continue? [Y/n]" } catch { $ans = 'n' }
+    if ($null -eq $ans) { $ans = 'n' }
+    $ans = $ans.Trim()
+    $go = ($ans -eq '') -or ($ans -match '^(y|yes)')
+  }
+  if (-not $go) { Write-Host "  Kept running - nothing was changed." -ForegroundColor Yellow; exit 1 }
+  foreach ($p in $live) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+  for ($i = 0; $i -lt 20; $i++) {
+    if (-not (Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agent-bridge.exe' })) { break }
+    Start-Sleep -Milliseconds 300
+  }
+  Say 'stopped'
 }
 
 Write-Host "agent-bridge installer" -ForegroundColor White

@@ -15,6 +15,7 @@
 irm https://raw.githubusercontent.com/o3ku/agent-browse-bridge/main/install.ps1 | iex
 ```
 [install.ps1](install.ps1) 会依次做完（每步已完成就跳过，可反复运行）：
+0. **如果已有 agent-bridge 在跑**，先问「stop it and continue? [Y/n]」——不答就什么都不改；`-Force` 不问直接停。停的时机很重要：Windows 上不能覆盖正在运行的 exe
 1. 从 GitHub Releases 下载最新版，装到 `%LOCALAPPDATA%\agent-bridge`（`-Dir` 改位置；在解压好的 zip 里跑 `./install.ps1` 就不下载）
 2. **检查 `browse.exe`**：没有就调官方安装器 `https://opencode.ai/browse/install.ps1`（`--no-setup`，只装二进制）
 3. **检查 Browse 扩展**：`browse status --json` 看到扩展已连到浏览器就过；否则打开 Chrome 应用商店页面，并 `browse install --wait-seconds 180` 等你装好配对（等不到也继续，hub 启动后会自己重试）
@@ -22,7 +23,7 @@ irm https://raw.githubusercontent.com/o3ku/agent-browse-bridge/main/install.ps1 
 5. 开机自启：`AgentBridge.vbs` + `agent-bridge-root.txt` 放进 Startup 目录；若别的目录已占了自启位且仍是有效安装，**保留它并提示**，不抢
 6. 立即启动 hub（supervisor，隐藏窗口），等到 `/api/health` 回 ok，打印控制台地址
 
-`-Uninstall` 删 Startup 条目并停掉进程（文件留着）；`-NoStart` / `-NoAutostart` 用于测试或第二份安装。
+`-Uninstall` 删 Startup 条目并停掉进程（文件留着）；`-NoStart` / `-NoAutostart` 用于测试或第二份安装；`-Force` 跳过停进程确认。
 
 ### 手动 / 从源码
 ```sh
