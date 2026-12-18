@@ -1,0 +1,106 @@
+//! agent-bridge hub (Rust). Same config.yaml, page/ scripts and web console as the Node hub; listens on its own port
+//! so both can run side by side while the Rust hub is validated.
+mod adapter;
+mod browse;
+mod config;
+mod hark;
+mod hub;
+mod muse;
+mod pages;
+mod session;
+mod types;
+mod web;
+
+use adapter::{AdapterContext, SiteAdapter};
+use anyhow::Result;
+use parking_lot::Mutex;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn main() -> Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    rt.block_on(async { run().await })
+}
+
+fn log_fn() -> Arc<dyn Fn(String) + Send + Sync> {
+    let lock: Arc<Mutex<()>> = Arc::default();
+    Arc::new(move |m: String| {
+        let _g = lock.lock();
+        eprintln!("{} {}", chrono::Local::now().format("%H:%M:%S"), m);
+    })
+}
+
+async fn run() -> Result<()> {
+    let root = std::env::var("AGENT_BRIDGE_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
+        // <root>/rs/hub/target/release/x.exe -> <root>
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
+        let mut p = exe.as_path();
+        for _ in 0..6 {
+            if let Some(parent) = p.parent() {
+                if parent.file_name().and_then(|n| n.to_str()) == Some("hub") { return parent.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")); }
+                p = parent;
+            }
+        }
+        PathBuf::from(".")
+    });
+    let cfg_path = root.join("config.yaml");
+    let cfg = config::Config::load(&cfg_path)?;
+    let log = log_fn();
+    let started_at = std::time::Instant::now();
+
+    // Pages: in-page scripts from <root>/page (shared with the Node hub), reloaded when a file changes.
+    let pages = pages::Pages::load(root.join("page"))?;
+    pages.watch({ let l = log.clone(); move |m| l(m) });
+
+    // Relay client.
+    let relay = cfg.relay.clone().unwrap_or_else(|| "http://127.0.0.1:19988".into());
+    let token = cfg.relay_token.clone().or_else(|| std::fs::read_to_string(dirs_home().join(".local").join("share").join("browse").join("relay-token")).ok().map(|s| s.trim().to_string())).unwrap_or_default();
+    let browse = Arc::new(browse::Browse::new(relay, token, cfg.browse_cli.clone(), true, log.clone()));
+
+    // Adapters: one per `tabs` entry in config.yaml (hark, muse, site@browser …).
+    let bus = Arc::new(hub::Bus::default());
+    let mut adapters: HashMap<String, Arc<dyn SiteAdapter>> = HashMap::new();
+    let mut sites_out = Vec::new();
+    for (site, tab) in &cfg.tabs {
+        let family = types::family_of(site);
+        let browser = types::browser_of(site).map(String::from);
+        let ctx = AdapterContext { browse: browse.clone(), pages: pages.clone(), group: cfg.group().to_string(), browser: browser.clone(), site: site.clone(), tab_id: tab.clone(), log: log.clone() };
+        let a: Arc<dyn SiteAdapter> = match family { "hark" => hark::HarkAdapter::new(ctx), _ => muse::MuseAdapter::new(ctx) };
+        adapters.insert(site.clone(), a);
+        (log)(format!("site {site}: tab {tab}{}", browser.as_ref().map(|b| format!(" in browser {b}")).unwrap_or_default()));
+        sites_out.push((site.clone(), tab.clone(), browser));
+    }
+    let tracker = { let t = cfg.tracker(); types::TrackerOptions { poll_ms: t.poll_ms, quiet_polls: t.quiet_polls, timeout_ms: t.timeout_ms } };
+    let hub = hub::Hub::new(adapters, tracker, bus.clone());
+    let sessions = session::Sessions::new(hub.clone());
+
+    // Heartbeat: every N minutes probe each site and reopen a hung tab (src/index.ts heartbeat).
+    {
+        let hub = hub.clone(); let bus = bus.clone(); let minutes = cfg.heartbeat_minutes.unwrap_or(10).max(1);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(minutes * 60)).await;
+                for site in hub.sites() { let _ = hub.with_site(&site, |a| async move { a.recover().await }, None).await; }
+                let _ = bus;
+            }
+        });
+    }
+
+    let web = cfg.web.clone().unwrap_or_default();
+    let host = web.host.clone().unwrap_or_else(|| "127.0.0.1".into());
+    let port = std::env::var("AGENT_BRIDGE_PORT").ok().and_then(|p| p.parse().ok()).or(web.port).unwrap_or(3220);
+    let web_token = web.token.clone().or_else(|| std::env::var("AGENT_BRIDGE_WEB_TOKEN").ok()).unwrap_or_else(|| format!("tk-{}", rand_suffix()));
+    let deps = Arc::new(web::WebDeps { cfg: cfg.clone(), cfg_path: cfg_path.clone(), token: web_token.clone(), hub: hub.clone(), sessions: sessions.clone(), browse: browse.clone(), started_at, public_dir: root.join("public"), sites: sites_out });
+    let addr: std::net::SocketAddr = format!("{host}:{port}").parse()?;
+    (log)(format!("config: {}", cfg_path.display()));
+    (log)(format!("web console: http://127.0.0.1:{port}/#token={web_token}"));
+    web::serve(deps, addr, log.clone()).await
+}
+
+fn dirs_home() -> PathBuf { std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(PathBuf::from).unwrap_or_default() }
+fn rand_suffix() -> String { use std::time::{SystemTime, UNIX_EPOCH}; SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos().to_string() }
+
+#[allow(dead_code)]
+fn _unused(_: Value) {}

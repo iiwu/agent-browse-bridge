@@ -25,6 +25,14 @@ npm start                # 按 config.yaml 启动渠道 + Web 控制台（默认
 npm test                 # tsc + 控制台脚本语法 + 逻辑/页内脚本基线测试 + Playwright 冒烟（pip install playwright）
 ```
 
+### Rust hub（阶段 2，并行验证中）
+```sh
+cd rs/hub && cargo build --release
+AGENT_BRIDGE_PORT=3222 ./rs/hub/target/release/agent-bridge-hub.exe   # 读同一份 config.yaml / page/ / public/
+```
+与 Node hub 同契约（18 个 `/api/*` 路由 + SSE、同一份 `index.html`、同一份页内 JS），**消息 id 逐一相同**（同一个 FNV-1a + 同一个 parseDisplayTime），所以控制台的 localStorage 缓存两边通用。实测：4 个站点列表与转录与 Node 完全一致，`/api/ask` 往返 21s，内存 **Node 77.9 MB → Rust 7.9 MB**。
+未移植：飞书/钉钉通道、`/mcp`、附件下载、主动通知轮询、孤儿标签页提醒。两套并跑期间 Node hub 仍在 3220。
+
 ### 开机自启（Windows）
 ```sh
 node scripts/install-startup.mjs      # 把 scripts/AgentBridge.vbs 复制到 Startup，旁边放两个小文件：

@@ -1,0 +1,185 @@
+//! SiteAdapter trait — mirrors src/adapters/types.ts SiteAdapter. muse and hark implement it; the page scripts
+//! they send come from page/<family>/*.js (shared with the Node hub).
+use crate::browse::Browse;
+use crate::pages::Pages;
+use crate::types::*;
+use anyhow::Result;
+use serde::Serialize;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct AdapterContext {
+    pub browse: Arc<Browse>,
+    pub pages: Arc<Pages>,
+    pub group: String,
+    pub browser: Option<String>,
+    pub site: SiteId,
+    pub tab_id: String,
+    pub log: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+#[async_trait::async_trait]
+pub trait SiteAdapter: Send + Sync {
+    fn site(&self) -> &SiteId;
+    fn tab_id(&self) -> &str;
+    /// Open the tab if the user closed it and wait until the page is usable.
+    async fn ensure_ready(&self) -> Result<()>;
+    /// What the page is doing right now (busy / awaiting / blocked).
+    async fn activity(&self) -> Result<Activity>;
+    /// Probe the page with a tiny eval; anything but a prompt answer reopens the tab.
+    async fn recover(&self) -> Result<()>;
+    /// The task the tab currently shows.
+    async fn current_task(&self) -> Result<Option<Task>>;
+    async fn list_tasks(&self) -> Result<Vec<Task>>;
+    /// Navigate the tab to the task (URL when known, else through the site's own navigation).
+    async fn open_task(&self, task: &Task) -> Result<()>;
+    async fn send(&self, text: &str) -> Result<()>;
+    /// Counts and the text after `user_text` (what the tracker reads).
+    async fn read_state(&self, user_text: &str) -> Result<PageState>;
+    async fn signature(&self) -> Result<String>;
+    async fn read_transcript(&self) -> Result<Transcript>;
+    /// Scroll the page's transcript to the top to trigger older-history loading, then wait for it.
+    async fn load_older(&self) -> Result<()>;
+    async fn shows_task(&self, task: &Task) -> Result<bool>;
+    async fn download_attachment(&self, task: &Task, attachment_name: &str) -> Result<DownloadedFile>;
+    /// Put local files into the composer; the next send("") submits them.
+    async fn upload_files(&self, task: &Task, paths: &[String]) -> Result<()>;
+    /// Answer the question on `message_id` by clicking its button labelled `option`.
+    async fn decide(&self, task: &Task, message_id: &str, option: &str) -> Result<String>;
+    async fn last_messages(&self, n: usize) -> Result<Vec<String>>;
+    // Task management on the site itself; None = not supported.
+    async fn rename_task(&self, _task: &Task, _name: &str) -> Result<()> {
+        Err(anyhow::anyhow!("not supported"))
+    }
+    async fn archive_task(&self, _task: &Task) -> Result<()> {
+        Err(anyhow::anyhow!("not supported"))
+    }
+    async fn unarchive_task(&self, _task: &Task) -> Result<()> {
+        Err(anyhow::anyhow!("not supported"))
+    }
+    async fn delete_task(&self, _task: &Task) -> Result<()> {
+        Err(anyhow::anyhow!("not supported"))
+    }
+    fn caps(&self) -> Caps {
+        Caps::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct Caps {
+    pub rename: bool,
+    pub archive: bool,
+    pub unarchive: bool,
+    pub del: bool,
+}
+
+/// Shared helpers for adapters: eval -> typed JSON, sleep, wait_for (soft/timeout), url().
+pub struct Base<'a> {
+    pub ctx: &'a AdapterContext,
+    pub family: &'a str,
+}
+
+impl<'a> Base<'a> {
+    pub fn page(&self, id: &str, vars: &[(&str, String)]) -> Result<String> {
+        Ok(self.ctx.pages.render_with(&format!("{}/{}", self.family, id), vars)?)
+    }
+    /// Raw fragment by full id (shared fragments live under `_shared/`, family scripts under `<family>/`).
+    pub fn page_raw(&self, id: &str) -> Result<Arc<String>> {
+        Ok(self.ctx.pages.raw(id)?)
+    }
+    pub async fn eval_json<T: serde::de::DeserializeOwned>(&self, expression: &str) -> Result<T> {
+        let v = self.ctx.browse.eval(&self.ctx.tab_id, expression).await?;
+        Ok(serde_json::from_value(v)?)
+    }
+    pub async fn eval_string(&self, expression: &str) -> Result<String> {
+        let v = self.ctx.browse.eval(&self.ctx.tab_id, expression).await?;
+        Ok(match v {
+            serde_json::Value::String(s) => s,
+            other => other.to_string(),
+        })
+    }
+    pub async fn url(&self) -> Result<String> {
+        self.eval_string("location.href").await
+    }
+    /// Resolves true when pred() holds; on timeout throws, or resolves false when `soft`. 1.5 s polls.
+    pub async fn wait_for<F, Fut>(&self, mut pred: F, timeout_ms: u64, soft: bool) -> Result<bool>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<bool>>,
+    {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_millis() < u128::from(timeout_ms) {
+            if pred().await.unwrap_or(false) {
+                return Ok(true);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        }
+        if soft {
+            return Ok(false);
+        }
+        Err(anyhow::anyhow!("{}: timed out after {} ms waiting for page", self.family, timeout_ms))
+    }
+}
+
+pub fn clean_text(s: &str) -> String {
+    static DATE_GLUE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?<=[a-z,;:)])(?=(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day?\b|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d))").unwrap()
+    });
+    static CLOCK: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?i)\d{1,2}:\d{2}(:\d{2})?\s?(AM|PM)?").unwrap());
+    static WEEKDAY_DATE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?i)\b(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day?,?\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(st|nd|rd|th)?\b").unwrap()
+    });
+    static MONTH_DATE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?i)\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(st|nd|rd|th)?\b").unwrap()
+    });
+    let s = DATE_GLUE.replace_all(s, " ");
+    let s = CLOCK.replace_all(&s, " ");
+    let s = WEEKDAY_DATE.replace_all(&s, " ");
+    let s = MONTH_DATE.replace_all(&s, " ");
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// "7:38 AM" today / "Dec 11, 9:32 PM" later -> (date, time, ts ms). Token-based like parseDisplayTime in
+/// src/adapters/types.ts, so the two hubs agree on every message's date and id.
+pub fn parse_display_time(text: &str) -> (String, String, Option<i64>) {
+    parse_display_time_d(text, "")
+}
+
+pub fn parse_display_time_d(text: &str, date_text: &str) -> (String, String, Option<i64>) {
+    use chrono::{Datelike, Local, TimeZone};
+    static WEEKDAY: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?i)^(mon|tue|wed|thu|fri|sat|sun)").unwrap());
+    static TIME: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?i)^(\d{1,2}):(\d{2})(?::\d{2})?([AP]M)?$").unwrap());
+    static DAY: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?i)^(\d{1,2})(?:st|nd|rd|th)?$").unwrap());
+    let now = Local::now();
+    let (mut month, mut day, mut hour, mut minute, mut pm): (i32, i32, i32, u32, Option<bool>) = (-1, -1, -1, 0, None);
+    for part in format!("{date_text} {text}").split(|c: char| c.is_whitespace() || c == ',') {
+        if part.is_empty() { continue; }
+        let mi = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].iter().position(|m| part[..3.min(part.len())].eq_ignore_ascii_case(m) && !WEEKDAY.is_match(part));
+        if let Some(mi) = mi { month = mi as i32; continue; }
+        if let Some(t) = TIME.captures(part) {
+            hour = t[1].parse::<i32>().unwrap_or(0) % 12;
+            minute = t[2].parse().unwrap_or(0);
+            pm = Some(t.get(3).map(|x| x.as_str().eq_ignore_ascii_case("pm")).unwrap_or(false));
+            continue;
+        }
+        if part.eq_ignore_ascii_case("am") || part.eq_ignore_ascii_case("pm") {
+            if hour >= 0 { pm = Some(part.eq_ignore_ascii_case("pm")); }
+            continue;
+        }
+        if let Some(d) = DAY.captures(part) {
+            let n: i32 = d[1].parse().unwrap_or(0);
+            if day < 0 && month >= 0 && (1..=31).contains(&n) { day = n; }
+        }
+    }
+    if hour < 0 { return (date_text.to_string(), text.to_string(), None); }
+    let mut h = hour;
+    if pm == Some(true) { h += 12; }
+    let y = now.year();
+    let (mo, d) = if month >= 0 { (month as u32 + 1, if day >= 0 { day as u32 } else { now.day() }) } else { (now.month(), now.day()) };
+    let now_ms = now.timestamp_millis();
+    let dt = Local.with_ymd_and_hms(y, mo, d, h as u32, minute, 0).single().or_else(|| Local.with_ymd_and_hms(y, mo, d, 0, 0, 0).single()).unwrap_or(now);
+    let mut dt = dt;
+    if month >= 0 && dt.timestamp_millis() > now_ms + 86_400_000 { dt = dt.with_year(y - 1).unwrap_or(dt); }
+    if month < 0 && dt.timestamp_millis() > now_ms + 3_600_000 { dt = dt - chrono::Duration::days(1); }
+    (fmt_date(dt), fmt_clock(dt), Some(dt.timestamp_millis()))
+}

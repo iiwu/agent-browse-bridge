@@ -1,0 +1,433 @@
+//! Browse relay client — mirrors src/browse.ts. One call at a time per tab (the relay refuses a second call on a
+//! busy tab), busy-retry, stuck-tab recovery, `ensureTab`, and the typed helpers the adapters use.
+use crate::types::SiteId;
+use anyhow::{anyhow, Result};
+use hyper::{Method, Request};
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
+
+const BUSY_MS: u64 = 20_000;
+const STUCK_MS: u64 = 90_000;
+
+#[derive(Clone, Debug)]
+pub struct BrowseError {
+    pub tool: String,
+    pub message: String,
+    pub relay_down: bool,
+    pub tab_hung: bool,
+}
+
+impl std::fmt::Display for BrowseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.tool, self.message)
+    }
+}
+impl std::error::Error for BrowseError {}
+
+impl BrowseError {
+    fn msg(tool: &str, m: impl Into<String>) -> Self {
+        BrowseError { tool: tool.into(), message: m.into(), relay_down: false, tab_hung: false }
+    }
+    fn classify(mut self) -> Self {
+        let m = self.message.to_ascii_lowercase();
+        self.relay_down = m.contains("connection refused") || m.contains("econnrefused") || m.contains("error sending request") || m.contains("dns error") || m.contains("connect error");
+        self.tab_hung = m.contains("timed out") || m.contains("timeout") || m.contains("navigation") && m.contains("timeout") || m.contains("target closed") || m.contains("renderer") || m.contains("is busy");
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TabOpts {
+    pub id: String,
+    pub url: String,
+    pub browser: Option<String>,
+    pub keep_visible: bool,
+    pub keep_open: bool,
+    pub group: Option<String>,
+}
+
+pub struct Browse {
+    relay: String,
+    token: String,
+    cli: String,
+    auto_start: bool,
+    client: Client<HttpConnector, http_body_util::Full<bytes::Bytes>>,
+    tab_chains: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+    tab_opts: Arc<Mutex<HashMap<String, TabOpts>>>,
+    tab_browser: Arc<Mutex<HashMap<String, String>>>,
+    stuck_since: Arc<Mutex<HashMap<String, Instant>>>,
+    starting: Arc<AsyncMutex<()>>,
+    starting_at: Arc<Mutex<Option<Instant>>>,
+    pub on_call: Option<Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync>>,
+    pub on_relay_up: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub log: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+impl Browse {
+    pub fn new(relay: String, token: String, cli: Option<String>, auto_start: bool, log: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        let cli = cli.or_else(|| {
+            let local = dirs_home().join(".local").join("bin").join(if cfg!(windows) { "browse.exe" } else { "browse" });
+            local.exists().then_some(local.to_string_lossy().into_owned()).or_else(|| std::env::var("BROWSE_CLI").ok()).or_else(|| Some("browse".into()))
+        }).unwrap_or_else(|| "browse".into());
+        Browse {
+            relay,
+            token,
+            cli,
+            auto_start,
+            client: Client::builder(TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(90)).build(HttpConnector::new()),
+            tab_chains: Arc::default(),
+            tab_opts: Arc::default(),
+            tab_browser: Arc::default(),
+            stuck_since: Arc::default(),
+            starting: Arc::default(),
+            starting_at: Arc::default(),
+            on_call: None,
+            on_relay_up: None,
+            log,
+        }
+    }
+
+    fn chain(&self, tab: &str) -> Arc<AsyncMutex<()>> {
+        self.tab_chains.lock().entry(tab.to_string()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
+    }
+
+    /// One call at a time per tab; retries "busy"; re-spawns the relay when it is down; recovers a stuck tab.
+    pub async fn call(&self, name: &str, args: Value, timeout_ms: u64) -> Result<Value> {
+        let t0 = Instant::now();
+        let tab = args.get("tab").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        let chain = self.chain(&tab);
+        let _permit = chain.lock().await;
+        let r = self.call_retry(name, args.clone(), timeout_ms, t0, &tab).await;
+        match r {
+            Ok(v) => {
+                if !tab.is_empty() {
+                    self.stuck_since.lock().remove(&tab);
+                }
+                if let Some(f) = &self.on_call {
+                    f(name, t0.elapsed().as_millis() as u64, true, None);
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                let e = e.downcast::<BrowseError>().map(|b| b.classify()).unwrap_or_else(|_| BrowseError::msg(name, "relay error"));
+                let mut err = e;
+                if err.relay_down && self.auto_start {
+                    self.ensure_relay().await?;
+                    match self.call_retry(name, args, timeout_ms, t0, &tab).await {
+                        Ok(v) => {
+                            if let Some(f) = &self.on_call {
+                                f(name, t0.elapsed().as_millis() as u64, true, None);
+                            }
+                            return Ok(v);
+                        }
+                        Err(e2) => err = e2.downcast::<BrowseError>().map(|b| b.classify()).unwrap_or(BrowseError::msg(name, "relay error")),
+                    }
+                }
+                if let Some(f) = &self.on_call {
+                    f(name, t0.elapsed().as_millis() as u64, false, Some(&err.message));
+                }
+                Err(anyhow!("{}", err))
+            }
+        }
+    }
+
+    async fn call_retry(&self, name: &str, args: Value, timeout_ms: u64, t0: Instant, tab: &str) -> Result<Value> {
+        let mut attempt = 0u64;
+        loop {
+            match self.call_inner(name, &args, timeout_ms).await {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    let msg = e.to_string();
+                    let busy = msg.to_ascii_lowercase().contains("is busy: another call is running");
+                    if !busy || t0.elapsed().as_millis() as u64 > BUSY_MS || attempt >= 25 {
+                        if busy {
+                            self.note_busy(tab).await;
+                        }
+                        return Err(e);
+                    }
+                    tokio::time::sleep(Duration::from_millis((200 + attempt * 150).min(1_000))).await;
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    async fn call_inner(&self, name: &str, args: &Value, timeout_ms: u64) -> Result<Value> {
+        let url = format!("{}/tools/call", self.relay);
+        let body = json!({ "name": name, "arguments": args });
+        let req = Request::builder().method(Method::POST).uri(&url).header("authorization", format!("Bearer {}", self.token)).header("content-type", "application/json");
+        let req = req.body(http_body_util::Full::new(bytes::Bytes::from(body.to_string()))).map_err(|e| anyhow!("{}", BrowseError::msg(name, e.to_string())))?;
+        let fut = async {
+            let res = self.client.request(req).await.map_err(|e| anyhow!("{}", BrowseError::msg(name, format!("error sending request: {e}"))))?;
+            let (parts, body) = res.into_parts();
+            let bytes = http_body_util::BodyExt::collect(body).await.map_err(|e| BrowseError::msg(name, e.to_string()))?.to_bytes();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let content_text = data.get("content").and_then(|c| c.get(0)).and_then(|c| c.get("text")).and_then(|t| t.as_str()).unwrap_or("").to_string();
+            if parts.status.as_u16() >= 400 || data.get("error").is_some_and(|e| !e.is_null()) || data.get("isError").and_then(|b| b.as_bool()).unwrap_or(false) {
+                let msg = match data.get("error") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Object(o)) => o.get("message").and_then(|m| m.as_str()).unwrap_or(&content_text).to_string(),
+                    _ if !content_text.is_empty() => content_text,
+                    _ => format!("HTTP {}", parts.status.as_u16()),
+                };
+                return Err(anyhow!("{}", BrowseError::msg(name, msg)));
+            }
+            if let Some(sc) = data.get("structuredContent") {
+                if !sc.is_null() {
+                    return Ok(sc.clone());
+                }
+            }
+            Ok(serde_json::from_str(&content_text).unwrap_or(Value::String(content_text)))
+        };
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), fut).await {
+            Ok(r) => r,
+            Err(_) => Err(anyhow!("{}", BrowseError::msg(name, format!("timed out after {timeout_ms} ms waiting for page")))),
+        }
+    }
+
+    /// A tab that keeps answering "busy" long after any of our calls could still be running holds a relay-side
+    /// operation that never finished: close it (by numeric id) and reopen with its last options.
+    async fn note_busy(&self, tab: &str) {
+        let since = *self.stuck_since.lock().entry(tab.to_string()).or_insert_with(Instant::now);
+        if since.elapsed().as_millis() < u128::from(STUCK_MS) {
+            return;
+        }
+        (self.log)(format!("browse: 标签页 {tab} 已经 busy {}s，关闭后重开", since.elapsed().as_secs()));
+        if let Ok(Value::Object(_)) = self.call_inner("status", &json!({}), 15_000).await {
+            let list = self.call_inner("tabs", &json!({}), 15_000).await.unwrap_or(Value::Null);
+            let hit = list.get("tabs").and_then(|t| t.as_array()).and_then(|a| a.iter().find(|t| t.get("id").and_then(|i| i.as_str()) == Some(tab)));
+            let numeric = hit.and_then(|h| h.get("tab")).and_then(|t| t.as_i64());
+            let Some(numeric) = numeric else {
+                (self.log)(format!("browse: 标签页 {tab} 一直 busy，但它已经不存在了"));
+                self.stuck_since.lock().remove(tab);
+                return;
+            };
+            let _ = self.call_inner("tabs", &json!({"action":"close","tab":numeric}), 15_000).await;
+            let opts = self.tab_opts.lock().get(tab).cloned();
+            if let Some(opts) = opts {
+                let browser = self.tab_browser.lock().get(tab).cloned();
+                let _ = self.call_inner("tabs", &json!({"action":"new","id":opts.id,"url":opts.url,"keepVisible":opts.keep_visible,"keepOpen":opts.keep_open,"group":opts.group,"browser":browser}), 60_000).await;
+            }
+            self.stuck_since.lock().remove(tab);
+        }
+    }
+
+    /// Resolve once the relay answers; spawn it first if needed. Concurrent callers share one attempt.
+    pub async fn ensure_relay(&self) -> Result<()> {
+        if self.call_inner("status", &json!({}), 5_000).await.is_ok() {
+            return Ok(());
+        }
+        let _g = self.starting.lock().await;
+        let recent = self.starting_at.lock().map(|at| at.elapsed() < Duration::from_secs(10)).unwrap_or(false);
+        if recent && self.call_inner("status", &json!({}), 5_000).await.is_ok() {
+            return Ok(());
+        }
+        self.start_relay().await
+    }
+
+    async fn start_relay(&self) -> Result<()> {
+        (self.log)("Browse relay 不可达，正在启动 `browse serve` …".into());
+        // Detached on Windows via `cmd /c start /b` so restarting the hub never takes the relay down with it.
+        let mut cmd = if cfg!(windows) {
+            let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
+            let mut c = tokio::process::Command::new(comspec);
+            c.args(["/c", "start", "", "/b", &self.cli, "serve"]);
+            c
+        } else {
+            let mut c = tokio::process::Command::new(&self.cli); c.args(["serve"]); c
+        };
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0000_0008); // DETACHED_PROCESS
+        let _ = cmd.spawn();
+        *self.starting_at.lock() = Some(Instant::now());
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(40) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if self.call_inner("status", &json!({}), 5_000).await.is_ok() {
+                (self.log)(format!("Browse relay 已就绪（{}s）", t0.elapsed().as_secs()));
+                if let Some(f) = &self.on_relay_up {
+                    f();
+                }
+                return Ok(());
+            }
+        }
+        Err(anyhow!("Browse relay 启动超时：请手动运行 `browse serve`"))
+    }
+
+    /// `tabs new` with the same id re-opens the tab if the user closed it; otherwise it is a no-op.
+    pub async fn ensure_tab(&self, opts: TabOpts) -> Result<Value> {
+        self.tab_opts.lock().insert(opts.id.clone(), opts.clone());
+        if let Some(b) = &opts.browser {
+            self.tab_browser.lock().insert(opts.id.clone(), b.clone());
+        }
+        self.call("tabs", json!({"action":"new","id":opts.id,"url":opts.url,"keepVisible":opts.keep_visible,"keepOpen":opts.keep_open,"group":opts.group,"browser":opts.browser}), 60_000).await
+    }
+
+    /// Close the tab (even if its page is hung) and open it fresh; the next ensure_ready() waits for the page.
+    pub async fn reopen(&self, opts: TabOpts) -> Result<()> {
+        let _ = self.call("tabs", json!({"action":"close","tab":opts.id}), 15_000).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.ensure_tab(opts).await?;
+        Ok(())
+    }
+
+    pub async fn snapshot(&self, tab: &str) -> Result<String> {
+        Ok(self.call("snapshot", json!({"tab":tab,"maxItems":200}), 120_000).await?.as_str().unwrap_or("").to_string())
+    }
+
+    pub async fn click(&self, tab: &str, target: &str) -> Result<Value> {
+        let is_ref = target.chars().all(|c| c.is_ascii_alphanumeric()) && (target.starts_with('e') || target.starts_with('a') || target.starts_with('f'));
+        let args = if is_ref { json!({"tab":tab,"ref":target}) } else { json!({"tab":tab,"selector":target}) };
+        self.call("click", args, 120_000).await
+    }
+
+    pub async fn press(&self, tab: &str, target: &str, key: &str) -> Result<Value> {
+        let is_ref = target.chars().all(|c| c.is_ascii_alphanumeric()) && (target.starts_with('e') || target.starts_with('a') || target.starts_with('f'));
+        let args = if is_ref { json!({"tab":tab,"ref":target,"key":key}) } else { json!({"tab":tab,"selector":target,"key":key}) };
+        self.call("press", args, 120_000).await
+    }
+
+    pub async fn upload(&self, tab: &str, files: Vec<String>) -> Result<Value> {
+        self.call("upload", json!({"tab":tab,"files":files,"selector":"input[type=file]"}), 180_000).await
+    }
+
+    pub async fn fill_submit(&self, tab: &str, ref_: &str, value: &str, force: bool) -> Result<Value> {
+        self.call("fill", json!({"tab":tab,"ref":ref_,"value":value,"submit":true,"force":force}), 120_000).await
+    }
+
+    /// Raw eval; returns the `value` when the relay wraps one.
+    pub async fn eval(&self, tab: &str, expression: &str) -> Result<Value> {
+        let r = self.call("eval", json!({"tab":tab,"expression":expression}), 120_000).await?;
+        if let Some(o) = r.as_object() {
+            if let Some(v) = o.get("value") {
+                return Ok(v.clone());
+            }
+        }
+        Ok(r)
+    }
+
+    pub async fn navigate(&self, tab: &str, url: &str) -> Result<Value> {
+        self.call("navigate", json!({"tab":tab,"url":url}), 120_000).await
+    }
+
+    pub async fn reload(&self, tab: &str) -> Result<Value> {
+        self.call("navigate", json!({"tab":tab,"reload":true}), 120_000).await
+    }
+
+    /// Relay / extension / browsers state for the console's status card.
+    pub async fn status(&self) -> Value {
+        self.call("status", json!({}), 15_000).await.unwrap_or(Value::Null)
+    }
+
+    pub fn tabs_for_site(&self, site: &SiteId) -> Option<TabOpts> {
+        self.tab_opts.lock().get(site).cloned()
+    }
+}
+
+fn summarize_args(name: &str, args: &Value) -> String {
+    let mut s = String::new();
+    if let Some(o) = args.as_object() {
+        for (k, v) in o {
+            if k == "expression" || k == "value" {
+                let t = v.as_str().unwrap_or("");
+                s.push_str(&format!("{k}=<{} chars> ", t.chars().count()));
+            } else {
+                s.push_str(&format!("{k}={} ", v));
+            }
+        }
+    }
+    format!("{name} {s}")
+}
+
+fn dirs_home() -> std::path::PathBuf {
+    std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(std::path::PathBuf::from).unwrap_or_default()
+}
+
+/// Wait for the page to show its composer. `probe_js` must return "<readyState>|<composer?>". Patient with a
+/// navigation still in flight and with a busy relay. Returns false only when the page has been complete without a
+/// composer for ~15 s, or after `timeout_ms`.
+pub async fn wait_composer(browse: &Browse, tab: &str, probe_js: &str, timeout_ms: u64) -> bool {
+    let t0 = Instant::now();
+    let mut complete_without: u64 = 0;
+    while t0.elapsed().as_millis() < u128::from(timeout_ms) {
+        let state = match browse.call("eval", json!({"tab":tab,"expression":probe_js}), 8_000).await {
+            Ok(v) => v.as_str().map(|s| s.to_string()).or_else(|| v.as_object().and_then(|o| o.get("value")).and_then(|x| x.as_str()).map(|s| s.to_string())).unwrap_or_default(),
+            Err(_) => "busy|".into(),
+        };
+        if state.ends_with("|true") {
+            return true;
+        }
+        let loading = state == "busy|" || !state.starts_with("complete");
+        if loading {
+            complete_without = 0;
+        } else {
+            complete_without += 1500;
+        }
+        if complete_without >= 15_000 {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    false
+}
+
+pub fn tab_hung(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<BrowseError>().map(|b| b.tab_hung).unwrap_or(false)
+}
+
+/// A snapshot ref like e12 / a12 / f1a3.
+pub fn is_ref(target: &str) -> bool {
+    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"^(e\d+|a\d+|f[0-9a-f]+)$").unwrap());
+    RE.is_match(target)
+}
+
+/// First `- <role> "<name>" [ref=eN` line's ref for role/name (refOf in browse.ts).
+pub fn ref_of(outline: &str, role: &str, name: &str) -> Option<String> {
+    let pat = format!("- {role} \"{name}\"");
+    for line in outline.lines() {
+        let t = line.trim_start();
+        if t.starts_with(&pat) || (name.is_empty() && t.starts_with(&format!("- {role} \""))) {
+            if let Some(i) = t.find("[ref=") {
+                let r = &t[i + 5..];
+                if let Some(j) = r.find(|c: char| c == ']' || c == ' ') {
+                    return Some(r[..j].to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// refOf with a regex on the accessible name.
+pub fn ref_of_re(outline: &str, role: &str, re: &regex::Regex) -> Option<String> {
+    for line in outline.lines() {
+        let t = line.trim_start();
+        let pat = format!("- {role} \"");
+        if let Some(rest) = t.strip_prefix(&pat) {
+            if let Some(end) = rest.find('"') {
+                if re.is_match(&rest[..end]) {
+                    if let Some(i) = t.find("[ref=") {
+                        let r = &t[i + 5..];
+                        if let Some(j) = r.find(|c: char| c == ']' || c == ' ') {
+                            return Some(r[..j].to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn describe_error(e: &anyhow::Error) -> String {
+    e.to_string()
+}

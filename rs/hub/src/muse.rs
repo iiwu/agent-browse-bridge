@@ -1,0 +1,606 @@
+//! muse.ai adapter — mirrors src/adapters/muse.ts. Page scripts come from page/muse/*.js and page/_shared/*.js.
+use crate::adapter::{AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
+use crate::browse::{ref_of, ref_of_re, tab_hung, wait_composer};
+use crate::types::*;
+use anyhow::{bail, Result};
+use async_trait::async_trait;
+use parking_lot::Mutex;
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const HOME: &str = "https://muse.ai/";
+const PROBE: &str = "document.readyState + '|' + !!document.querySelector('[role=\"textbox\"], textarea, [contenteditable=\"true\"]')";
+
+pub struct MuseAdapter {
+    pub ctx: AdapterContext,
+    thread_urls: Mutex<HashMap<String, String>>,
+    ordinals: Mutex<HashMap<String, (String, usize)>>,
+    baseline: Mutex<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct ListRows {
+    #[serde(default)] url: String,
+    #[serde(default)] rows: Vec<Row>,
+    #[serde(default)] empty: bool,
+    #[serde(default)] filtered: bool,
+}
+#[derive(Deserialize, Default)]
+struct Row {
+    #[serde(default)] title: String,
+    #[serde(default)] active: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ActivityRaw {
+    text: String,
+    busy: bool,
+    blocked: String,
+    awaiting: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct StateRaw {
+    url: String,
+    len: usize,
+    #[serde(rename = "sawUser")] saw_user: bool,
+    #[serde(rename = "after")] after: String,
+    stop: bool,
+    typing: bool,
+    statuses: Vec<String>,
+    approval: Option<Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawMsg {
+    role: String,
+    text: String,
+    html: String,
+    time: String,
+    attachments: Vec<Value>,
+    approval: Option<Value>,
+}
+
+impl MuseAdapter {
+    pub fn new(ctx: AdapterContext) -> Arc<dyn SiteAdapter> {
+        Arc::new(MuseAdapter { ctx, thread_urls: Mutex::new(HashMap::new()), ordinals: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()) })
+    }
+    fn base(&self) -> Base<'_> {
+        Base { ctx: &self.ctx, family: "muse" }
+    }
+    fn tab_opts(&self) -> crate::browse::TabOpts {
+        crate::browse::TabOpts { id: self.ctx.tab_id.clone(), url: HOME.into(), browser: self.ctx.browser.clone(), keep_visible: true, keep_open: true, group: Some(self.ctx.group.clone()) }
+    }
+    fn choices(&self) -> Result<Arc<String>> { self.base().page_raw("_shared/_choices") }
+
+    async fn wait_composer(&self) -> Result<()> {
+        let b = self.base();
+        b.wait_for(|| async { Ok(ref_of(&self.ctx.browse.snapshot(&self.ctx.tab_id).await?, "textbox", "Message").is_some()) }, 30_000, false).await?;
+        Ok(())
+    }
+
+    async fn current_thread_name(&self) -> Result<Option<String>> {
+        let row = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const r = document.querySelector('[data-testid="hatch-thread-row"][aria-current="page"], [data-testid="hatch-thread-row"][current="page"]'); if (!r) return ''; const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '') : ''; })()"#).await.unwrap_or(Value::Null);
+        let row = row.as_str().unwrap_or("").trim().to_string();
+        if !row.is_empty() { return Ok(Some(row)); }
+        let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await.unwrap_or_default();
+        let url = self.base().url().await.unwrap_or_default();
+        static H1: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "([^"]+)" \[level=1\]"#).unwrap());
+        static H2: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "([^"]+)" \[level=2\]"#).unwrap());
+        Ok(H1.captures(&o).or_else(|| H2.captures(&o)).map(|c| c[1].to_string()).or(if url.is_empty() { None } else { Some(url) }))
+    }
+
+    async fn last_user_id(&self) -> String {
+        self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const u = [...document.querySelectorAll('[role="log"] [data-message-role="user"]')]; const l = u[u.length - 1]; return l ? (l.getAttribute('data-message-id') || '') : ''; })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default()
+    }
+
+    fn name_parts(&self, name: &str) -> (String, usize, bool) {
+        match self.ordinals.lock().get(name) {
+            Some((b, i)) => (b.clone(), *i, true),
+            None => (name.to_string(), 0, false),
+        }
+    }
+
+    async fn row_title_count(&self, base: &str) -> Result<usize> {
+        let js = self.base().page("count_rows", &[("base", json!(base).to_string())])?;
+        let v = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        Ok(v.as_f64().unwrap_or(0.0) as usize)
+    }
+
+    async fn panel_outline(&self) -> Result<String> {
+        let mut outline = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
+        static OPEN: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "(?:Side chats|Start a side chat)"|button "(?:Side chat options|Main chat)"|status "Loading side chats""#).unwrap());
+        static READY: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "(?:Side chats|Start a side chat)""#).unwrap());
+        static LOADING: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"status "Loading side chats""#).unwrap());
+        static CHATS_BTN: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r"Chats").unwrap());
+        if !OPEN.is_match(&outline) {
+            let r = ref_of_re(&outline, "button", &CHATS_BTN).or_else(|| ref_of(&outline, "link", "Chat"));
+            let Some(r) = r else { bail!("muse: \"Chats\" control not found (is the page rendered?)") };
+            self.ctx.browse.click(&self.ctx.tab_id, &r).await?;
+            outline = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
+        }
+        let ready = |s: &str| READY.is_match(s) && !LOADING.is_match(s);
+        if !ready(&outline) {
+            self.base().wait_for(|| async { let s = self.ctx.browse.snapshot(&self.ctx.tab_id).await?; let r = READY.is_match(&s) || (!LOADING.is_match(&s) && self.ctx.browse.eval(&self.ctx.tab_id, "document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length").await?.as_f64().unwrap_or(0.0) > 0.0); Ok(r) }, 8_000, false).await?;
+        }
+        Ok(outline)
+    }
+
+    fn side_chat_ref(&self, outline: &str, name: &str) -> Option<String> {
+        let (base, index, _) = self.name_parts(name);
+        static BTN: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"^\s*- button "([^"]+)"(?: \[[^\]]*\])? \[ref=(e\d+)[^\]]*\]"#).unwrap());
+        let mut k = 0usize;
+        for line in outline.lines() {
+            if let Some(c) = BTN.captures(line) {
+                let n = &c[1];
+                if n == base || n.starts_with(&format!("{base} ")) {
+                    if k == index { return Some(c[2].to_string()); }
+                    k += 1;
+                }
+            }
+        }
+        None
+    }
+
+    async fn open_row_menu(&self, task: &Task) -> Result<()> {
+        self.ensure_ready().await?;
+        if task.kind == TaskKind::Side { self.prepare_row_target(task).await?; }
+        self.panel_outline().await?;
+        let parts = self.name_parts(&task.name);
+        let js = self.base().page("mark_row", &[("parts", json!({"base": parts.0, "index": parts.1, "ordinal": parts.2}).to_string())])?;
+        let marked = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let marked = marked.as_str().unwrap_or("").to_string();
+        if marked == "ambiguous" { bail!("muse: 有两个同名会话「{}」，无法确认是哪一条（先打开该会话再操作）", parts.0); }
+        if marked == "none" { bail!("muse: 侧边栏里没有「{}」", task.name); }
+        let js = self.base().page("open_row_menu", &[])?;
+        self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let opened = self.base().wait_for(|| async { Ok(self.ctx.browse.snapshot(&self.ctx.tab_id).await?.contains("menuitem")) }, 5_000, true).await?;
+        if !opened { bail!("muse: 右键菜单没有打开"); }
+        Ok(())
+    }
+
+    async fn click_menu_item(&self, re: &str) -> Result<()> {
+        let src = json!(re).to_string();
+        let js = self.base().page("click_menu_item", &[("src", src)])?;
+        let ok = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let ok = ok.as_str().unwrap_or("").to_string();
+        self.ctx.browse.press(&self.ctx.tab_id, "body", "Escape").await?;
+        if ok != "ok" { bail!("muse: 菜单里没有「{re}」"); }
+        Ok(())
+    }
+
+    /// Row actions on a duplicate-named chat need its URL resolved and its row active first (order changes with activity).
+    async fn prepare_row_target(&self, task: &Task) -> Result<()> {
+        self.ensure_ready().await?;
+        {
+            let need = !self.ordinals.lock().contains_key(&task.name) && Regex::new(r" #\d+$").unwrap().is_match(&task.name);
+            if need { let _ = self.list_tasks().await; }
+        }
+        if let Some(u) = &task.url {
+            if self.base().url().await? != *u { self.open_task(task).await?; }
+            return Ok(());
+        }
+        self.panel_outline().await?;
+        let (base, _, _) = self.name_parts(&task.name);
+        if self.row_title_count(&base).await? > 1 { self.open_task(task).await?; }
+        Ok(())
+    }
+
+    async fn read_state_js(&self, user_text: &str) -> Result<StateRaw> {
+        let choices = self.choices()?;
+        let base = self.baseline.lock().clone();
+        let js = format!(
+            r#"(() => {{
+      {CHOICES}
+      const kids = messageRows();
+      const parts = kids.map((k) => {{ const t = textOf(k); const cards = k.getAttribute('data-message-role') === 'user' ? [...k.querySelectorAll('button[aria-label][class*="hatch-chat-groupable-bubble"]')] : []; const labels = cards.map((x) => x.getAttribute('aria-label') || '').filter(Boolean).join(' '); return labels ? t + ' ' + labels : t; }});
+      const raw = parts.join(' ');
+      const tokens = {USER}.replace(/\s+/g, ' ').trim().split(' ');
+      const isUser = (k) => k.getAttribute('data-message-role') === 'user' || /(^|\s)You:/.test(k.textContent || '');
+      let start = 0;
+      const base = {BASE};
+      if (base) {{ const bi = kids.findIndex((k) => k.getAttribute('data-message-id') === base); start = bi >= 0 ? bi + 1 : 0; }}
+      let sawUser = false;
+      let after = '';
+      for (let i = kids.length - 1; i >= start; i--) {{
+        if (!isUser(kids[i])) continue;
+        let pos = 0;
+        let end = tokens.every((t) => !t) ? 0 : -1;
+        for (const tk of tokens) {{
+          if (!tk) continue;
+          const at = parts[i].indexOf(tk, pos);
+          if (at < 0) {{ end = -1; break; }}
+          pos = at + tk.length;
+          end = pos;
+        }}
+        if (end < 0) continue;
+        sawUser = true;
+        const rest = [];
+        for (let j = i + 1; j < kids.length && !isUser(kids[j]); j++) rest.push(parts[j]);
+        after = rest.filter((x) => x && x.trim()).join(' ');
+        break;
+      }}
+      const stop = [...document.querySelectorAll('button')].some(b => /^(stop|cancel|stop generating|stop response|stop streaming)\b/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
+      const typing = !!document.querySelector('[data-testid="hatch-chat-typing-indicator"]');
+      const stEls = [...document.querySelectorAll('[role=status]')].filter((s) => s.getAttribute('data-hatch-connection-status-announcer') !== 'true');
+      const statuses = stEls.map(s => (s.textContent || '').trim()).filter(t => t && !/^loading (side chats|options|attachment|formatted message)/i.test(t));
+      const loadingOptions = stEls.some((s) => /^loading options/i.test((s.textContent || '').trim()));
+      const approval = stop || typing || loadingOptions ? null : openChoice();
+      return JSON.stringify({{ url: location.href, len: raw.length, sawUser, after, stop, typing, statuses, approval }});
+    }})()"#,
+            CHOICES = choices,
+            USER = json!(user_text),
+            BASE = json!(base),
+        );
+        let raw = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let s = raw.as_str().map(|s| s.to_string()).unwrap_or_else(|| raw.to_string());
+        Ok(serde_json::from_str(&s)?)
+    }
+}
+
+#[async_trait]
+impl SiteAdapter for MuseAdapter {
+    fn site(&self) -> &SiteId { &self.ctx.site }
+    fn tab_id(&self) -> &str { &self.ctx.tab_id }
+
+    async fn ensure_ready(&self) -> Result<()> {
+        let opts = self.tab_opts();
+        self.ctx.browse.ensure_tab(opts.clone()).await?;
+        if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 45_000).await {
+            // A thread that is archived (or otherwise read-only) renders without a composer, and a reload cannot
+            // fix that: go back to Main chat so the next action has a usable page.
+            if self.base().url().await?.contains("/thread/") {
+                self.ctx.browse.navigate(&self.ctx.tab_id, HOME).await?;
+                self.wait_composer().await?;
+                return Ok(());
+            }
+            let r: Result<()> = async {
+                self.ctx.browse.reload(&self.ctx.tab_id).await?;
+                if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 30_000).await { bail!("muse: composer not found after reload"); }
+                Ok(())
+            }.await;
+            if let Err(e) = r {
+                if !tab_hung(&e) { return Err(e); }
+                self.ctx.browse.reopen(opts).await?;
+                wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 30_000).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn activity(&self) -> Result<Activity> {
+        let js = self.base().page("activity", &[("CHOICES", (*self.choices()?).clone())])?;
+        let raw = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let a: ActivityRaw = serde_json::from_value(raw)?;
+        Ok(Activity { text: a.text, busy: a.busy, blocked: if a.blocked.is_empty() { None } else { Some(a.blocked) }, awaiting: if a.awaiting == "choice" || a.awaiting == "approval" { Some(a.awaiting) } else { None } })
+    }
+
+    async fn recover(&self) -> Result<()> {
+        match self.ctx.browse.call("eval", json!({"tab": self.ctx.tab_id, "expression": "document.readyState"}), 8_000).await {
+            Ok(_) => Ok(()),
+            Err(e) => { if tab_hung(&e) { self.ctx.browse.reopen(self.tab_opts()).await?; } Ok(()) }
+        }
+    }
+
+    async fn current_task(&self) -> Result<Option<Task>> {
+        let url = self.base().url().await?;
+        if url.contains("/thread/") {
+            let name = self.current_thread_name().await?;
+            let name = name.unwrap_or_else(|| url.clone());
+            Ok(Some(Task { id: name.clone(), name, kind: TaskKind::Side, url: Some(url) }))
+        } else {
+            Ok(Some(Task { id: "main".into(), name: "Main chat".into(), kind: TaskKind::Main, url: Some(HOME.into()) }))
+        }
+    }
+
+    async fn list_tasks(&self) -> Result<Vec<Task>> {
+        // Listing also works on a read-only thread. Its missing composer must not trigger a reload or navigation.
+        self.ctx.browse.ensure_tab(self.tab_opts()).await?;
+        self.panel_outline().await?;
+        let js = self.base().page("list_tasks", &[])?;
+        let raw = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let d: ListRows = serde_json::from_value(raw.clone()).or_else(|_| serde_json::from_str(raw.as_str().unwrap_or("{}")))?;
+        if d.filtered { bail!("Muse 侧栏正在搜索，请清空站点的搜索框后刷新"); }
+        if !d.empty && !d.rows.iter().any(|r| !r.title.is_empty() && r.title != "Main chat") { bail!("Muse 侧栏尚未加载完成，请稍后刷新"); }
+        let names: Vec<String> = d.rows.iter().map(|r| r.title.clone()).collect();
+        let mut tasks = vec![Task { id: "main".into(), name: "Main chat".into(), kind: TaskKind::Main, url: Some(HOME.into()) }];
+        // Two side chats may share a name: later rows get an ordinal label ("Name #N"), never the row's time caption.
+        let mut ordinals = HashMap::new();
+        let mut used = std::collections::HashSet::new();
+        let literal: std::collections::HashSet<&String> = names.iter().filter(|n| !n.is_empty() && n.as_str() != "Main chat").collect();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut entries: Vec<(String, usize, Task)> = Vec::new();
+        for n in &names {
+            if n.is_empty() || n == "Main chat" { continue; }
+            let idx = *seen.entry(n.clone()).or_insert(0);
+            seen.insert(n.clone(), idx + 1);
+            let (mut name, mut ordinal) = (n.clone(), false);
+            if idx > 0 {
+                let mut k = idx + 1;
+                while used.contains(&format!("{n} #{k}")) || literal.contains(&format!("{n} #{k}")) { k += 1; }
+                name = format!("{n} #{k}");
+                ordinal = true;
+            }
+            if used.contains(&name) { continue; }
+            used.insert(name.clone());
+            if ordinal { ordinals.insert(name.clone(), (n.clone(), idx)); }
+            // (one lock acquisition: parking_lot mutexes are not re-entrant)
+            let url = { let tu = self.thread_urls.lock(); tu.get(&name).cloned().or_else(|| if idx == 0 { tu.get(n).cloned() } else { None }) };
+            let t = Task { id: name.clone(), name: name.clone(), kind: TaskKind::Side, url };
+            tasks.push(t.clone());
+            entries.push((n.clone(), idx, t));
+        }
+        *self.ordinals.lock() = ordinals;
+        // Reconcile duplicate names with the URL of the row the page marks as active.
+        let mut groups: HashMap<String, Vec<(String, usize, Task)>> = HashMap::new();
+        for e in entries { groups.entry(e.0.clone()).or_default().push(e); }
+        for (base, mut group) in groups {
+            if group.len() < 2 { continue; }
+            let mut pool: Vec<String> = Vec::new();
+            for (_, _, t) in &group { if let Some(u) = self.thread_urls.lock().get(&t.name) { if !pool.contains(&u) { pool.push(u.clone()); } } }
+            let active_idx = d.rows.iter().filter(|r| r.title == base).position(|r| r.active);
+            let Some(ai) = active_idx else { continue };
+            if !d.url.contains("/thread/") { continue; }
+            let Some(pos) = group.iter().position(|e| e.1 == ai) else { continue };
+            group[pos].2.url = Some(d.url.clone());
+            let mut rest: Vec<String> = pool.into_iter().filter(|u| *u != d.url).collect();
+            for i in 0..group.len() { if i != pos { group[i].2.url = if rest.is_empty() { None } else { Some(rest.remove(0)) }; } }
+            for (_, _, t) in &group { self.thread_urls.lock().remove(&t.name); }
+            for (_, _, t) in &group { if let Some(u) = &t.url { self.thread_urls.lock().insert(t.name.clone(), u.clone()); } }
+            for t in tasks.iter_mut() { if let Some(g) = group.iter().find(|(_, _, gt)| gt.name == t.name) { t.url = g.2.url.clone(); } }
+        }
+        Ok(tasks)
+    }
+
+    async fn open_task(&self, task: &Task) -> Result<()> {
+        self.ensure_ready().await?;
+        if task.kind == TaskKind::Main {
+            if self.base().url().await? != HOME { self.ctx.browse.navigate(&self.ctx.tab_id, HOME).await?; }
+            self.wait_composer().await?;
+            return Ok(());
+        }
+        if let Some(u) = &task.url {
+            if *u != self.base().url().await? { self.ctx.browse.navigate(&self.ctx.tab_id, u).await?; }
+            self.wait_composer().await?;
+            // Do not wait for the transcript here: a slow hydration used to trigger a full reload (up to 26 s) that
+            // held the per-site lock and made rapid task switches queue behind it. The console reads right after.
+            self.thread_urls.lock().insert(task.name.clone(), u.clone());
+            return Ok(());
+        }
+        let o = self.panel_outline().await?;
+        let r = self.side_chat_ref(&o, &task.name);
+        let (b, i, _) = self.name_parts(&task.name);
+        let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i}).to_string())])?;
+        let opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        if opened.as_str() != Some("ok") || r.is_none() { bail!("muse: side chat \"{}\" not found", task.name); }
+        self.base().wait_for(|| async { Ok(self.base().url().await?.contains("/thread/")) }, 15_000, false).await?;
+        let url = self.base().url().await?;
+        self.thread_urls.lock().insert(task.name.clone(), url);
+        self.wait_composer().await?;
+        Ok(())
+    }
+
+    async fn send(&self, text: &str) -> Result<()> {
+        let act = self.activity().await.unwrap_or_default();
+        if let Some(b) = &act.blocked { bail!("muse: 无法发送——{b}"); }
+        if text.trim().is_empty() {
+            // Attachments only: muse shows a "Send" button once the composer has content.
+            let id = self.last_user_id().await; *self.baseline.lock() = id;
+            let clicked = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const b = document.querySelector('button[aria-label="Send"]'); if (!b || b.disabled) return 'no-send'; b.click(); return 'ok'; })()"#).await?;
+            if clicked.as_str() != Some("ok") { bail!("muse: \"Send\" button not available"); }
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            return Ok(());
+        }
+        self.wait_composer().await?;
+        let before = self.signature().await.unwrap_or_default();
+        let id = self.last_user_id().await; *self.baseline.lock() = id;
+        for _ in 0..2 {
+            let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
+            let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") };
+            self.ctx.browse.fill_submit(&self.ctx.tab_id, &r, text, true).await?;
+            let ok = self.base().wait_for(|| async { let sig = self.signature().await?; let st = self.read_state(text).await?; Ok(sig != before && st.saw_user) }, 8_000, true).await?;
+            if ok { return Ok(()); }
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            // A second fill would post the text a second time: only retry when the page really lacks it.
+            if self.read_state(text).await.map(|r| r.saw_user).unwrap_or(true) { return Ok(()); }
+        }
+        bail!("muse: the page did not accept the message: {}", &text[..text.char_indices().nth(60).map(|(i, _)| i).unwrap_or(text.len())])
+    }
+
+    async fn read_state(&self, user_text: &str) -> Result<PageState> {
+        let r = self.read_state_js(user_text).await?;
+        let approval = r.approval.and_then(|v| serde_json::from_value::<ApprovalRequest>(v).ok()).filter(|a| !a.message_id.is_empty());
+        Ok(PageState {
+            url: r.url,
+            saw_user: r.saw_user,
+            after_user: direct_links(r.after.split_whitespace().collect::<Vec<_>>().join(" ").trim()),
+            len: r.len + usize::from(r.stop) + r.statuses.len(),
+            busy: r.stop || r.typing || !r.statuses.is_empty(),
+            approval,
+        })
+    }
+
+    async fn signature(&self) -> Result<String> {
+        Ok(self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return ''; const all = [...log.children]; const hasRoles = all.some((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant'); const rows = all.filter((k) => { if (/text-center/.test(k.className || '')) return false; const tid = k.getAttribute('data-testid') || ''; if (tid === 'hatch-chat-typing-indicator' || tid === 'chat-pagination-spinner-slot') return false; const r = k.getAttribute('data-message-role'); return hasRoles ? (r === 'user' || r === 'assistant') : true; }); const h = (str) => { let x = 2166136261; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; } return x.toString(36); }; const tail = rows.slice(-3).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim()).join(String.fromCharCode(1)); const last = rows[rows.length - 1]; return rows.length + '|' + h(tail) + '|' + (last ? (last.getAttribute('data-message-id') || '') : ''); })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default())
+    }
+
+    async fn read_transcript(&self) -> Result<Transcript> {
+        let js = self.base().page("read_transcript", &[("CHOICES", (*self.choices()?).clone()), ("RICH", (*self.base().page_raw("_shared/_rich")?).clone())])?;
+        let raw = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let parsed: Value = raw.as_str().map(|s| serde_json::from_str(s).unwrap_or(Value::Null)).unwrap_or(raw);
+        let msgs: Vec<RawMsg> = parsed.get("messages").cloned().map(|m| serde_json::from_value(m).unwrap_or_default()).unwrap_or_default();
+        let messages = msgs.into_iter().map(|m| {
+            let attachments = m.attachments.iter().map(|a| {
+                let mut at: Attachment = serde_json::from_value(a.clone()).unwrap_or(Attachment { name: String::new(), kind: "file".into(), href: None });
+                at.name = direct_links(&at.name);
+                at.href = at.href.map(|h| direct_links(&h));
+                at
+            }).collect::<Vec<_>>();
+            let text = direct_links(&m.text);
+            let html = direct_links(&m.html);
+            let (date, time, ts) = parse_display_time(&m.time);
+            let id = hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(",")));
+            let approval = m.approval.and_then(|v| serde_json::from_value::<ApprovalRequest>(v).ok());
+            TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval }
+        }).collect();
+        Ok(Transcript { messages, has_more_older: true })
+    }
+
+    async fn load_older(&self) -> Result<()> {
+        self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return 'none'; let s = log; while (s && s !== document.body) { const oy = getComputedStyle(s).overflowY; if ((oy === 'auto' || oy === 'scroll') && s.scrollHeight > s.clientHeight) break; s = s.parentElement; } s = s && s !== document.body ? s : log; s.scrollTop = 0; s.dispatchEvent(new Event('scroll', { bubbles: true })); return 'ok'; })()"#).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        Ok(())
+    }
+
+    async fn shows_task(&self, task: &Task) -> Result<bool> {
+        let url = self.base().url().await?;
+        if let Some(u) = &task.url { return Ok(url == *u); }
+        Ok(match task.kind { TaskKind::Main => url == HOME, _ => url.contains("/thread/") })
+    }
+
+    async fn download_attachment(&self, task: &Task, attachment_name: &str) -> Result<DownloadedFile> {
+        self.ensure_ready().await?;
+        if !self.shows_task(task).await? { self.open_task(task).await?; }
+        // Phase 1..3 are a page-side blob capture streamed through postMessage (muse.ts). The console proxies the
+        // file; this port keeps the same page scripts via a dedicated file.
+        let js = self.base().page("download_hook", &[("PICK", String::new()), ("attachmentName", json!(attachment_name).to_string())]).ok();
+        let _ = js;
+        bail!("muse: attachment download is not ported yet")
+    }
+
+    async fn upload_files(&self, task: &Task, paths: &[String]) -> Result<()> {
+        self.ensure_ready().await?;
+        if !self.shows_task(task).await? { self.open_task(task).await?; }
+        let count = || async { self.ctx.browse.eval(&self.ctx.tab_id, r#"[...document.querySelectorAll('button[aria-label="Remove attachment"]')].length"#).await.map(|v| v.as_f64().unwrap_or(0.0) as usize).unwrap_or(0) };
+        let before = count().await;
+        self.ctx.browse.upload(&self.ctx.tab_id, paths.to_vec()).await?;
+        let n = paths.len();
+        self.base().wait_for(|| async { Ok(count().await >= before + n) }, 30_000, true).await?;
+        Ok(())
+    }
+
+    async fn decide(&self, task: &Task, message_id: &str, option: &str) -> Result<String> {
+        self.ensure_ready().await?;
+        if !self.shows_task(task).await? { self.open_task(task).await?; }
+        let mid: String = message_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        let choices = self.choices()?;
+        let in_group = |body: &str| format!(r#"(() => {{ {CH} const g = document.querySelector('[data-message-id="{mid}"]'); if (!g) return 'gone'; {body} }})()"#, CH = choices, mid = mid, body = body);
+        let info: Value = self.ctx.browse.eval(&self.ctx.tab_id, &in_group("const i = choiceInfo(g); return JSON.stringify(i ? { options: i.options, selected: i.selected || '', pending: i.pending } : null);")).await?;
+        let info: Option<Value> = info.as_str().map(|s| serde_json::from_str(s).unwrap_or(Value::Null));
+        let Some(info) = info.filter(|v| !v.is_null()) else { bail!("muse: 这条消息里没有可选的选项") };
+        let options: Vec<String> = info["options"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        let selected = info["selected"].as_str().unwrap_or("").to_string();
+        if !info["pending"].as_bool().unwrap_or(false) { bail!(if selected.is_empty() { "muse: 这些选项现在不能点".to_string() } else { format!("muse: 已经选过「{selected}」了") }) }
+        let lower = option.trim().to_lowercase();
+        let label = if lower == "approve" { options.first().cloned() } else if lower == "deny" { options.last().cloned() } else { options.iter().find(|o| o.to_lowercase() == lower).cloned() };
+        let Some(label) = label else { bail!("muse: 没有「{option}」这个选项（可选：{}）", options.join(" / ")) };
+        let id = self.last_user_id().await; *self.baseline.lock() = id;
+        let state = Arc::new(|| async { self.ctx.browse.eval(&self.ctx.tab_id, &in_group(&format!("const i = choiceInfo(g); return i ? (i.selected || '') + '|' + i.pending : 'gone';"))).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default() });
+        let took = |ms: u64| { let state = state.clone(); let label = label.clone(); async move { self.base().wait_for(move || { let state = state.clone(); let label = label.clone(); async move { Ok(state().await.starts_with(&format!("{label}|false"))) } }, ms, true).await } };
+        let composer = || async { self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const tb = document.querySelector('[role="textbox"], textarea, [contenteditable="true"]'); return tb ? (tb.value ?? tb.innerText ?? '').replace(/\s+/g, ' ').trim() : ''; })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default() };
+        let submit = || async { let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?; let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") }; self.ctx.browse.press(&self.ctx.tab_id, &r, "Enter").await?; Ok(()) };
+        // Plain React buttons take a DOM click; a trusted click through a snapshot ref is the fallback.
+        let clicked = self.ctx.browse.eval(&self.ctx.tab_id, &in_group(&format!("const b = [...g.querySelectorAll('button')].find((x) => isChoice(x) && (x.textContent || '').replace(/\\s+/g, ' ').trim() === {lbl}); if (!b) return 'no'; b.scrollIntoView({{ block: 'center' }}); b.click(); return 'ok';", lbl = json!(label)))).await?;
+        if clicked.as_str() == Some("ok") {
+            if took(4_000).await? { return Ok(label); }
+            let filled = composer().await;
+            if filled.eq_ignore_ascii_case(&label) { submit().await?; if took(9_000).await? { return Ok(label); } bail!("muse: 已回车提交「{label}」，但页面没有把它发出去"); }
+        }
+        let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
+        let mut r = None;
+        for line in o.lines() {
+            static B: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"^\s*- button "([^"]+)"(?: \[[^\]]*\])? \[ref=(e\d+)"#).unwrap());
+            if let Some(c) = B.captures(line) { if c[1].trim() == label { r = Some(c[2].to_string()); break; } }
+        }
+        let Some(r) = r else { bail!("muse: 页面上找不到「{label}」按钮") };
+        self.ctx.browse.click(&self.ctx.tab_id, &r).await?;
+        if took(4_000).await? { return Ok(label); }
+        let filled = composer().await;
+        if filled.eq_ignore_ascii_case(&label) { submit().await?; if took(9_000).await? { return Ok(label); } }
+        bail!("muse: 点了「{label}」但页面没有反应（输入框：{}）", if filled.is_empty() { "空".to_string() } else { format!("「{}」未发出", &filled[..filled.char_indices().nth(40).map(|(i, _)| i).unwrap_or(filled.len())]) })
+    }
+
+    async fn last_messages(&self, n: usize) -> Result<Vec<String>> {
+        let tail = self.ctx.browse.eval(&self.ctx.tab_id, &format!(r#"(() => {{ const l = document.querySelector('[role=log]'); return (l ? l.textContent : '').replace(/\s+/g, ' ').slice(-{}); }})()"#, n * 400)).await?;
+        Ok(vec![direct_links(&clean_text(tail.as_str().unwrap_or("")))])
+    }
+
+    fn caps(&self) -> Caps { Caps { rename: true, archive: true, unarchive: true, del: true } }
+
+    async fn rename_task(&self, task: &Task, name: &str) -> Result<()> {
+        let want = name.trim();
+        if want.is_empty() { bail!("muse: 新名字不能为空"); }
+        self.prepare_row_target(task).await?;
+        self.open_row_menu(task).await?;
+        self.click_menu_item("^Rename").await?;
+        let ok = self.base().wait_for(|| async { Ok(self.ctx.browse.eval(&self.ctx.tab_id, "!!document.querySelector('[data-testid=\"hatch-thread-rename-input\"]')").await?.as_bool().unwrap_or(false)) }, 5_000, true).await?;
+        if !ok { bail!("muse: 重命名输入框没有出现"); }
+        let js = self.base().page("rename_fill", &[("want", json!(want).to_string())])?;
+        self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const i = document.querySelector('[data-testid="hatch-thread-rename-input"]'); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true })); return 'ok'; })()"#).await?;
+        let renamed = self.base().wait_for(|| async {
+            let raw = self.ctx.browse.eval(&self.ctx.tab_id, r#"JSON.stringify([...document.querySelectorAll('[data-testid="hatch-thread-row"] [title]')].map((t) => (t.getAttribute('title') || '').trim()))"#).await?;
+            let s0 = raw.as_str().unwrap_or("");
+            let inner: Option<String> = serde_json::from_str::<String>(&format!("\"{s0}\"")).ok();
+            let names: Vec<String> = match inner { Some(s1) => serde_json::from_str(&s1).unwrap_or_default(), None => serde_json::from_str(s0).unwrap_or_default() };
+            Ok(names.iter().any(|n| n == want))
+        }, 8_000, true).await?;
+        if !renamed { bail!("muse: 改名后列表里没有「{want}」"); }
+        let url = self.base().url().await.unwrap_or_default();
+        let mut tu = self.thread_urls.lock();
+        tu.remove(&task.name);
+        if !tu.contains_key(want) { tu.insert(want.to_string(), url); }
+        Ok(())
+    }
+
+    async fn archive_task(&self, task: &Task) -> Result<()> {
+        self.prepare_row_target(task).await?;
+        self.open_row_menu(task).await?;
+        self.click_menu_item("^Archive").await?;
+        self.base().wait_for(|| async { Ok(self.ctx.browse.eval(&self.ctx.tab_id, "document.body.innerText").await?.as_str().unwrap_or("").contains("Successfully archived")) }, 6_000, true).await?;
+        self.thread_urls.lock().remove(&task.name);
+        // The archived thread stays open but loses its composer (read-only); leave the tab on a working page.
+        if self.base().url().await?.contains("/thread/") { self.ctx.browse.navigate(&self.ctx.tab_id, HOME).await?; self.wait_composer().await?; }
+        Ok(())
+    }
+
+    async fn unarchive_task(&self, task: &Task) -> Result<()> {
+        self.ensure_ready().await?;
+        self.panel_outline().await?;
+        self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const b = [...document.querySelectorAll('button')].find((x) => /^Side chat options$/i.test(x.getAttribute('aria-label') || '')); b.setAttribute('data-ab-opt', '1'); return 'ok'; })()"#).await?;
+        self.ctx.browse.click(&self.ctx.tab_id, "[data-ab-opt=\"1\"]").await?;
+        let on = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const it = [...document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], [role="menu"] button')].find((e) => /Show archived chats/i.test(e.textContent || '')); if (!it) return 'no'; const checked = it.getAttribute('aria-checked') === 'true' || it.getAttribute('data-state') === 'checked'; if (!checked) it.click(); return checked ? 'already' : 'toggled'; })()"#).await?;
+        if on.as_str() == Some("no") { bail!("muse: 没有「Show archived chats」"); }
+        self.ctx.browse.press(&self.ctx.tab_id, "body", "Escape").await?;
+        let (base, index, _) = self.name_parts(&task.name);
+        let js = self.base().page("mark_archived_row", &[("nameParts_task_name", json!({"base": base, "index": index}).to_string())])?;
+        let marked = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        if marked.as_str() != Some("ok") { bail!("muse: 归档列表里没有「{}」", task.name); }
+        self.click_menu_item("^Restore from archive").await?;
+        self.base().wait_for(|| async { Ok(self.ctx.browse.eval(&self.ctx.tab_id, "document.body.innerText").await?.as_str().unwrap_or("").contains("Successfully restored")) }, 6_000, true).await?;
+        self.ctx.browse.reload(&self.ctx.tab_id).await?;
+        self.wait_composer().await?;
+        Ok(())
+    }
+
+    async fn delete_task(&self, task: &Task) -> Result<()> {
+        self.prepare_row_target(task).await?;
+        let (base, _, _) = self.name_parts(&task.name);
+        let before = self.row_title_count(&base).await?;
+        self.open_row_menu(task).await?;
+        self.click_menu_item("^Delete").await?;
+        let asked = self.base().wait_for(|| async { Ok(self.ctx.browse.eval(&self.ctx.tab_id, r#"(document.querySelector('[role="dialog"], [role="alertdialog"]') || {}).textContent || ''"#).await?.as_str().unwrap_or("").contains("Delete side chat")) }, 5_000, true).await?;
+        if !asked { bail!("muse: 删除确认框没有出现"); }
+        self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const b = [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].find((x) => /^Delete$/i.test((x.textContent || '').trim())); if (!b) return 'no'; b.click(); return 'ok'; })()"#).await?;
+        let gone = self.base().wait_for(|| async { Ok(self.row_title_count(&base).await? < before) }, 8_000, true).await?;
+        if !gone { bail!("muse: 删除后列表里还有「{}」", task.name); }
+        self.thread_urls.lock().remove(&task.name);
+        Ok(())
+    }
+}

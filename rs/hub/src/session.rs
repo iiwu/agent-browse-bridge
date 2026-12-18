@@ -1,0 +1,304 @@
+//! Task-centric sessions for the web console (src/session.ts). The unit of work is a site task (hark project /
+//! muse thread), not an IM chat. Reads answer even while a send holds the site lock (a send may hold it for minutes).
+use crate::adapter::SiteAdapter;
+use crate::hub::{wait_reply, Hub};
+use crate::types::*;
+use anyhow::{anyhow, bail, Result};
+use parking_lot::Mutex;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct TaskRef {
+    pub site: SiteId,
+    pub name: String,
+    #[serde(default)] pub url: Option<String>,
+    /// Read the transcript even when the page signature is unchanged.
+    #[serde(default)] pub full: Option<bool>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ReadOut {
+    pub messages: Vec<TranscriptMessage>,
+    pub has_more_older: bool,
+    pub task: Task,
+    pub url: String,
+    pub showing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] pub activity: Option<Activity>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub unchanged: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub superseded: Option<bool>,
+}
+
+pub struct Sessions {
+    hub: Arc<Hub>,
+    task_cache: Mutex<HashMap<SiteId, (Instant, Vec<Task>)>>,
+    listing: Mutex<HashMap<SiteId, Arc<tokio::sync::Mutex<()>>>>,
+    sig: Mutex<HashMap<String, String>>,
+    open_seq: Mutex<HashMap<SiteId, u64>>,
+    activity_cache: Mutex<HashMap<SiteId, (Instant, Activity)>>,
+}
+
+impl Sessions {
+    pub fn new(hub: Arc<Hub>) -> Arc<Self> {
+        Arc::new(Sessions { hub, task_cache: Mutex::new(HashMap::new()), listing: Mutex::new(HashMap::new()), sig: Mutex::new(HashMap::new()), open_seq: Mutex::new(HashMap::new()), activity_cache: Mutex::new(HashMap::new()) })
+    }
+
+    /// Tasks of one site; served from cache for 60 s unless `refresh`. Concurrent refreshes share one page read.
+    pub async fn tasks(&self, site: &str, refresh: bool) -> Result<Vec<Task>> {
+        if !refresh { if let Some((at, t)) = self.task_cache.lock().get(site) { if at.elapsed() < Duration::from_secs(60) { return Ok(t.clone()); } } }
+        let key = self.listing.lock().entry(site.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
+        let _g = key.lock().await;
+        if !refresh { if let Some((at, t)) = self.task_cache.lock().get(site) { if at.elapsed() < Duration::from_secs(60) { return Ok(t.clone()); } } }
+        let tasks = self.hub.with_site(site.to_string(), |a| async move { a.list_tasks().await }, Some(15_000)).await?;
+        self.task_cache.lock().insert(site.to_string(), (Instant::now(), tasks.clone()));
+        Ok(tasks)
+    }
+
+    /// The console paints cached groups immediately, then fetches only stale or explicitly refreshed sites.
+    pub fn cached_lists(&self) -> TaskList {
+        let mut out = TaskList::new();
+        for site in self.hub.sites() {
+            let c = self.task_cache.lock().get(&site).map(|(at, t)| (at.elapsed() >= Duration::from_secs(60), t.clone()));
+            out.insert(site, TaskListEntry { tasks: c.as_ref().map(|(_, t)| t.clone()).unwrap_or_default(), error: None, stale: Some(c.as_ref().map(|(st, _)| *st).unwrap_or(true)) });
+        }
+        out
+    }
+
+    pub async fn task_list(&self, site: &str, refresh: bool) -> TaskListEntry {
+        match tokio::time::timeout(Duration::from_secs(45), self.tasks(site, refresh)).await {
+            Ok(Ok(t)) => TaskListEntry { tasks: t, error: None, stale: Some(false) },
+            Ok(Err(e)) => TaskListEntry { tasks: self.task_cache.lock().get(site).map(|(_, t)| t.clone()).unwrap_or_default(), error: Some(e.to_string()), stale: None },
+            Err(_) => TaskListEntry { tasks: self.task_cache.lock().get(site).map(|(_, t)| t.clone()).unwrap_or_default(), error: Some(format!("{site} 任务列表读取超时（45s），站点可能卡住；稍后重试或重启浏览器")), stale: None },
+        }
+    }
+
+    pub async fn task_lists(&self, refresh: bool) -> TaskList {
+        let mut out = TaskList::new();
+        for site in self.hub.sites() { let e = self.task_list(&site, refresh).await; out.insert(site, e); }
+        out
+    }
+
+    /// What each site instance is doing right now, read-only page evals cached 5 s (the console polls every 5 s).
+    pub async fn activities(&self) -> HashMap<SiteId, Activity> {
+        let mut out = HashMap::new();
+        let sites = self.hub.sites();
+        let mut futs = Vec::new();
+        for site in sites {
+            if let Some((at, act)) = self.activity_cache.lock().get(&site) { if at.elapsed() < Duration::from_secs(5) { out.insert(site, act.clone()); continue; } }
+            let a = self.hub.adapter(&site).ok();
+            futs.push((site, a));
+        }
+        let mut set: Vec<(SiteId, Activity)> = Vec::new();
+        for (site, a) in futs {
+            let act = match a { Some(a) => match tokio::time::timeout(Duration::from_secs(4), a.activity()).await { Ok(Ok(v)) => v, _ => self.activity_cache.lock().get(&site).map(|(_, x)| x.clone()).unwrap_or_default() }, None => Activity::default() };
+            set.push((site, act));
+        }
+        for (site, mut act) in set {
+            if let Some(b) = &act.blocked { act.blocked = Some(dedupe_blocked(b)); }
+            self.activity_cache.lock().insert(site.clone(), (Instant::now(), act.clone()));
+            out.insert(site, act);
+        }
+        out
+    }
+
+    pub async fn blocked(&self) -> HashMap<SiteId, String> {
+        self.activities().await.into_iter().map(|(k, v)| (k, v.blocked.unwrap_or_default())).collect()
+    }
+
+    pub async fn current(&self) -> HashMap<SiteId, Option<Task>> {
+        let mut out = HashMap::new();
+        for site in self.hub.sites() {
+            // hark maps a project uuid to its name only after a listing (a cheap DOM read, no navigation).
+            if family_of(&site) == "hark" { let _ = tokio::time::timeout(Duration::from_secs(3), self.tasks(&site, false)).await; }
+            let a = self.hub.adapter(&site).ok();
+            let t = match a { Some(a) => tokio::time::timeout(Duration::from_secs(6), a.current_task()).await.ok().and_then(|r| r.ok()).flatten(), None => None };
+            out.insert(site, t);
+        }
+        out
+    }
+
+    async fn resolve(&self, r: &TaskRef) -> Result<(Task, Arc<dyn SiteAdapter>)> {
+        let adapter = self.hub.adapter(&r.site)?;
+        // A ref that carries its URL needs no task listing (listing opens the site's drawer / side panel).
+        if let Some(url) = &r.url {
+            let cached = self.task_cache.lock().get(&r.site).and_then(|(_, t)| t.iter().find(|t| t.url.as_deref() == Some(url.as_str())).cloned());
+            let task = cached.unwrap_or_else(|| Task { id: url.clone(), name: r.name.clone(), kind: if family_of(&r.site) == "muse" { if url.contains("/thread/") { TaskKind::Side } else { TaskKind::Main } } else { TaskKind::Project }, url: Some(url.clone()) });
+            return Ok((task, adapter));
+        }
+        let tasks = self.tasks(&r.site, false).await?;
+        let mut task = tasks.iter().find(|t| t.name == r.name).cloned().or_else(|| tasks.iter().find(|t| t.name.eq_ignore_ascii_case(&r.name)).cloned());
+        if task.is_none() {
+            let want = r.name.trim().to_lowercase();
+            let strip = |x: &str| strip_status_suffix(x).to_lowercase();
+            task = tasks.iter().find(|t| strip(&t.name) == want).cloned().or_else(|| tasks.iter().find(|t| strip(&t.name).starts_with(&want) || want.starts_with(&strip(&t.name))).cloned());
+        }
+        if task.is_none() && r.url.is_some() { task = Some(Task { id: r.url.clone().unwrap(), name: r.name.clone(), kind: if family_of(&r.site) == "muse" { TaskKind::Side } else { TaskKind::Project }, url: r.url.clone() }); }
+        let task = task.ok_or_else(|| anyhow!("[{}] 没有任务 \"{}\"", r.site, r.name))?;
+        Ok((task, adapter))
+    }
+
+    /// Open the task in its site tab (switch page if needed) and return what `read` would. Two quick selections of
+    /// the same site: the older one is dropped before it drives the tab, so the page loads once, not twice.
+    pub async fn open(&self, r: &TaskRef) -> Result<ReadOut> {
+        let my = { let mut s = self.open_seq.lock(); let e = s.entry(r.site.clone()).or_insert(0); *e += 1; *e };
+        let (task, _) = self.resolve(r).await?;
+        let t2 = task.clone();
+        self.hub.with_site(&r.site, |a| async move {
+            let cur = *self.open_seq.lock().get(&r.site).unwrap_or(&0);
+            if cur != my { return Ok(()); }
+            a.open_task(&t2).await?;
+            let url = a.current_task().await.ok().flatten().and_then(|t| t.url).or(t2.url.clone()).unwrap_or_default();
+            let mut c = self.task_cache.lock();
+            if let Some((_, tasks)) = c.get_mut(&r.site) { if let Some(x) = tasks.iter_mut().find(|t| t.name == t2.name) { x.url = t2.url.clone().or(Some(url)); } }
+            Ok(())
+        }, None).await?;
+        let cur = *self.open_seq.lock().get(&r.site).unwrap_or(&0);
+        if cur != my { let url = task.url.clone().unwrap_or_default(); return Ok(ReadOut { messages: vec![], has_more_older: true, task, url, showing: false, activity: None, unchanged: None, superseded: Some(true) }); }
+        self.read(r).await
+    }
+
+    /// Read the transcript the tab currently shows. `showing=false` means the tab is on another task right now.
+    /// Deliberately not under the site lock.
+    pub async fn read(&self, r: &TaskRef) -> Result<ReadOut> {
+        let (task, adapter) = self.resolve(r).await?;
+        let url = adapter.current_task().await.ok().flatten().and_then(|t| t.url).or(task.url.clone()).unwrap_or_default();
+        let showing = adapter.shows_task(&task).await.unwrap_or(false);
+        if !showing { return Ok(ReadOut { messages: vec![], has_more_older: true, task, url, showing: false, activity: None, unchanged: None, superseded: None }); }
+        let activity = adapter.activity().await.unwrap_or_default();
+        let key = format!("{}:{}", r.site, task.name);
+        let sig = adapter.signature().await.unwrap_or_default();
+        let cached_sig = self.sig.lock().get(&key).cloned();
+        if !r.full.unwrap_or(false) && !sig.is_empty() && cached_sig.as_deref() == Some(sig.as_str()) && !activity.busy {
+            return Ok(ReadOut { messages: vec![], has_more_older: true, task, url, showing: true, activity: Some(activity), unchanged: Some(true), superseded: None });
+        }
+        let t = adapter.read_transcript().await?;
+        if !sig.is_empty() { self.sig.lock().insert(key, sig); }
+        Ok(ReadOut { messages: t.messages, has_more_older: t.has_more_older, task, url, showing: true, activity: Some(activity), unchanged: None, superseded: None })
+    }
+
+    /// Ask the page to load older history, then re-read.
+    pub async fn older(&self, r: &TaskRef) -> Result<Value> {
+        let (task, _) = self.resolve(r).await?;
+        self.hub.with_site(&r.site, |a| async move {
+            a.ensure_ready().await?;
+            if !a.shows_task(&task).await? { a.open_task(&task).await?; }
+            let before = a.read_transcript().await?.messages.len();
+            a.load_older().await?;
+            let t = a.read_transcript().await?;
+            self.sig.lock().remove(&format!("{}:{}", r.site, task.name));
+            Ok(json!({ "messages": t.messages, "hasMoreOlder": t.messages.len() > before, "task": task, "showing": true }))
+        }, None).await
+    }
+
+    /// Send a message as the user and wait for the reply (what `/api/ask` and IM chats use).
+    pub async fn ask(&self, r: &TaskRef, text: &str, files: Vec<String>, timeout_ms: Option<u64>) -> Result<Value> {
+        let (task, _) = self.resolve(r).await?;
+        let chat_key = format!("web:{}:{}", r.site, task.name);
+        self.hub.bus.log("info", format!("web/{chat_key} -> {}:{}: {}", r.site, task.name, text.chars().take(80).collect::<String>()));
+        let task_name = task.name.clone();
+        let t0 = Instant::now();
+        let hub = self.hub.clone();
+        let tracker = self.hub.tracker.clone();
+        let text2 = text.to_string();
+        let files2 = files.clone();
+        let chat_key2 = chat_key.clone();
+        let (reply, timed_out) = self.hub.with_site(&r.site, |a| async move {
+            a.ensure_ready().await?;
+            a.open_task(&task).await?;
+            if !files2.is_empty() { a.upload_files(&task, &files2).await?; }
+            a.send(&text2).await?;
+            let (text_out, timed_out, _ms, interrupted) = wait_reply(a.clone(), &text2, &tracker, |s| {
+                if let Some(ap) = &s.approval {
+                    hub.approvals.lock().insert(chat_key2.clone(), crate::hub::Pending { site: r.site.clone(), task: task.clone(), approval: ap.clone() });
+                    return false;
+                }
+                true
+            }).await?;
+            if !timed_out && text_out.is_empty() && interrupted { Ok((String::new(), false)) } else { Ok((text_out, timed_out)) }
+        }, None).await?;
+        let label = if reply.is_empty() { 0 } else { reply.chars().count() };
+        let secs = t0.elapsed().as_secs();
+        if timed_out { self.hub.bus.log("error", format!("{chat_key} timed out in {secs}s · {label} chars")); }
+        else { self.hub.bus.log("info", format!("{chat_key} done in {secs}s · {label} chars")); }
+        let text_out = if timed_out { String::new() } else { reply };
+        self.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": chat_key, "text": text_out, "timedOut": timed_out, "site": r.site, "task": task_name }));
+        let _ = timeout_ms;
+        Ok(json!({ "outcome": if timed_out { "timeout" } else { "done" }, "text": text_out, "timedOut": timed_out, "elapsedMs": t0.elapsed().as_millis() as u64 }))
+    }
+
+    /// Send only (fire and forget for the console, which polls the transcript itself).
+    pub async fn send(&self, r: &TaskRef, text: &str, files: Vec<String>) -> Result<()> {
+        let (task, _) = self.resolve(r).await?;
+        self.hub.with_site(&r.site, |a| async move {
+            a.ensure_ready().await?;
+            a.open_task(&task).await?;
+            if !files.is_empty() { a.upload_files(&task, &files).await?; }
+            a.send(text).await
+        }, None).await
+    }
+
+    /// Answer a pending authorization shown in the task's transcript (console buttons).
+    pub async fn decide(&self, r: &TaskRef, message_id: &str, option: &str) -> Result<()> {
+        let (task, _) = self.resolve(r).await?;
+        let chat_key = format!("web:{}:{}", r.site, task.name);
+        let hub = self.hub.clone();
+        let site = r.site.clone();
+        let name = task.name.clone();
+        let picked = self.hub.with_site(&r.site, move |a| async move { a.decide(&task, message_id, option).await }, None).await;
+        match picked {
+            Ok(_) => { hub.resolve_approvals(&site, &name, Some(message_id)); Ok(()) }
+            Err(e) => { hub.approvals.lock().remove(&chat_key); Err(e) }
+        }
+    }
+
+    pub async fn download(&self, r: &TaskRef, file: &str) -> Result<DownloadedFile> {
+        let (task, _) = self.resolve(r).await?;
+        let file = file.to_string();
+        self.hub.with_site(&r.site, |a| async move { a.download_attachment(&task, &file).await }, None).await
+    }
+
+    /// Rename / archive / delete a thread on the site itself (no hub copy); the task cache for that site is dropped.
+    pub async fn rename(&self, r: &TaskRef, name: &str) -> Result<()> {
+        let (task, a) = self.resolve(r).await?;
+        if !a.caps().rename { bail!("[{}] 不支持重命名", r.site); }
+        if task.kind == TaskKind::Main { bail!("Main chat 不能重命名"); }
+        self.hub.with_site(&r.site, |a| async move { a.rename_task(&task, name).await }, None).await?;
+        self.task_cache.lock().remove(&r.site);
+        Ok(())
+    }
+    pub async fn archive(&self, r: &TaskRef) -> Result<()> {
+        let (task, a) = self.resolve(r).await?;
+        if !a.caps().archive { bail!("[{}] 不支持归档", r.site); }
+        if task.kind == TaskKind::Main { bail!("Main chat 不能归档"); }
+        self.hub.with_site(&r.site, |a| async move { a.archive_task(&task).await }, None).await?;
+        self.task_cache.lock().remove(&r.site);
+        Ok(())
+    }
+    pub async fn unarchive(&self, r: &TaskRef) -> Result<()> {
+        let a = self.hub.adapter(&r.site)?;
+        if !a.caps().unarchive { bail!("[{}] 不支持恢复归档", r.site); }
+        // An archived chat is not in the normal task list, so resolve would fail: address it by name/URL directly.
+        let task = match self.resolve(r).await { Ok((t, _)) => t, Err(_) => Task { id: r.url.clone().unwrap_or_else(|| r.name.clone()), name: r.name.clone(), kind: TaskKind::Side, url: r.url.clone() } };
+        self.hub.with_site(&r.site, |a| async move { a.unarchive_task(&task).await }, None).await?;
+        self.task_cache.lock().remove(&r.site);
+        Ok(())
+    }
+    pub async fn remove(&self, r: &TaskRef) -> Result<()> {
+        let (task, a) = self.resolve(r).await?;
+        if !a.caps().del { bail!("[{}] 不支持删除", r.site); }
+        if task.kind == TaskKind::Main { bail!("Main chat 不能删除"); }
+        self.hub.with_site(&r.site, |a| async move { a.delete_task(&task).await }, None).await?;
+        self.task_cache.lock().remove(&r.site);
+        Ok(())
+    }
+}
+
+
+/// hark shows a project name with a trailing status ("o3ku/RdpBox 15m", "Unread updates"); strip it for matching.
+pub fn strip_status_suffix(name: &str) -> String {
+    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\s+(\d+[smhd]|Unread updates?|Updated?|New)$").unwrap());
+    RE.replace(name, "").trim_end().to_string()
+}
