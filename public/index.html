@@ -206,6 +206,14 @@
   .taskitem .tags { display:flex; gap:3px; flex-wrap:nowrap; overflow:hidden; }
   .tag { font-size:10px; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:0 6px; white-space:nowrap; line-height:16px; }
   .tag.im { color:var(--acc); border-color:var(--acc); }
+  .tag.remote { color:var(--mut); border-style:dashed; margin-left:4px; vertical-align:middle; }
+  #tab-peers .frow { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+  #tab-peers input[type=text], #tab-peers input[type=password] { flex:1 1 160px; min-width:120px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:inherit; font:inherit; }
+  #tab-peers input[type=password] { letter-spacing:.4em; font-size:16px; font-family:ui-monospace,Consolas,monospace; flex:0 1 120px; }
+  .pinbox { display:flex; align-items:center; gap:12px; margin-top:10px; padding:10px 12px; border:1px dashed var(--acc); border-radius:8px; background:color-mix(in srgb,var(--acc) 6%,var(--panel)); }
+  .pinbox code { font-size:26px; letter-spacing:.35em; font-family:ui-monospace,Consolas,monospace; color:var(--acc); }
+  #tab-peers .card p { margin:0 0 6px; }
+  .sitegroup.remote .title .name { color:var(--mut); }
   .banner { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:7px 12px; margin:4px 0; color:var(--mut); display:flex; gap:8px; align-items:center; }
   #notices { position:fixed; z-index:55; right:12px; top:54px; width:min(380px,calc(100% - 24px)); max-height:45vh; overflow:auto; }
   #notices .banner { background:var(--panel); color:var(--fg); overflow-wrap:anywhere; }
@@ -360,6 +368,7 @@
   <nav>
     <button data-tab="debug" class="active">对话</button>
     <button data-tab="config">配置</button>
+    <button data-tab="peers" title="接入其他 bridge：配对后两边的站点互相可见、可互发">节点</button>
     <button data-tab="status" title="上面：relay / 渠道 / 标签页 / 绑定 / 通知；下面：日志 | 调用记录">诊断</button>
   </nav>
   <div class="tools">
@@ -373,6 +382,32 @@
 <div id="updatebar"><span id="updatetext"></span><a id="updatelink" target="_blank" rel="noopener">发布说明</a><button class="ghost sm" id="updateNow">下载并重启到新版本</button></div>
 
 <main>
+
+  <section class="tab" id="tab-peers">
+    <div class="cards">
+      <div class="card w4">
+        <h3>本节点</h3>
+        <div class="mono" id="fedNode">…</div>
+        <div class="hint" style="margin-top:6px">其他 bridge 在它的「节点」页输入本机地址 <code id="fedAddr">?</code> 配对。</div>
+      </div>
+      <div class="card w4">
+        <h3>接入其他 bridge</h3>
+        <p class="hint">输入对方的 <code>ip:port</code>，这里会显示一个 6 位 PIN；到对方的「节点」页输入这个 PIN 并确认，两边就配对了。</p>
+        <div class="row"><input id="peerAddr" type="text" placeholder="192.168.1.5:3220" autocomplete="off" spellcheck="false"><button class="primary" id="peerPairBtn">生成 PIN</button></div>
+        <div id="pairPin" class="pinbox" hidden><span class="hint">PIN</span><code id="pinText"></code><span class="hint" id="pinTtl"></span><button class="ghost sm" id="pinCancel">取消</button></div>
+      </div>
+      <div class="card w4">
+        <h3>接受配对</h3>
+        <p class="hint">对方已经输入了本机地址并拿到了 PIN？在这里输入那个 PIN，确认后两边的站点互相可见、可以互发。<b>确认前请认准来源</b>——配对后对方能读写你浏览器里的 muse / hark 会话。</p>
+        <div class="row"><input id="peerJoinAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><input id="peerPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="PIN" autocomplete="off" aria-label="配对 PIN"></div>
+        <div class="row"><button class="primary" id="peerJoinBtn" disabled>确认配对</button></div>
+      </div>
+      <div class="card w12">
+        <h3>已配对的 bridge<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">断开是双向的：对方那边也会看不到你</span></h3>
+        <table id="peers"><thead><tr><th>名称</th><th>节点</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
+      </div>
+    </div>
+  </section>
   <section class="tab" id="tab-status">
     <div class="cards">
       <div class="card w4"><h3>Hub</h3><div id="relay" class="mono">…</div><div class="hint" style="margin-top:6px;overflow-wrap:anywhere">配置文件：<code id="cfgpath"></code></div><div class="subh">主动通知</div><div id="notify" class="mono">…</div></div>
@@ -506,9 +541,10 @@
 
   // ---- tabs ----
   const tabs = document.querySelectorAll('nav button');
-  tabs.forEach((b) => b.onclick = () => { tabs.forEach((x) => x.classList.toggle('active', x === b)); document.querySelectorAll('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + b.dataset.tab)); if (b.dataset.tab === 'config') loadConfig(); });
+  tabs.forEach((b) => b.onclick = () => { tabs.forEach((x) => x.classList.toggle('active', x === b)); document.querySelectorAll('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + b.dataset.tab)); if (b.dataset.tab === 'config') loadConfig(); if (b.dataset.tab === 'peers') loadPeers(); });
 
   let status = null;
+  let fedInfo = null; // { node, peers } from /api/fed/peers
   let lastBindingsKey = '';
   let lastCurrentKey = '';
   const currentName = (site) => { const c = status?.current?.[site]; return c && c.name ? c.name : ''; };
@@ -518,18 +554,27 @@
   let selected = null;
   const siteLabel = { hark: 'hark.com', muse: 'muse.ai' };
   // Site keys: `hark` / `muse` (default browser) and `site@browser` for the same site in a second browser.
-  const familyOf = (k) => String(k).split('@')[0];
+  // Site keys: `hark` / `muse` (default browser), `site@browser` for a second browser, and `site@browser@node` /
+  // `site@@node` for a site on a paired peer hub (federation). The node segment is the LAST `@`; a key with two `@` is remote.
+  const splitSite = (k) => { const parts = String(k).split('@'); return parts.length >= 3 ? { family: parts[0], browser: parts[1] || null, node: parts.slice(2).join('@') } : { family: parts[0], browser: parts[1] || null, node: null }; };
+  const familyOf = (k) => splitSite(k).family;
+  const nodeOf = (k) => splitSite(k).node;
   // Browser id → label: `helium-this-computer` → Helium, `edge-this-computer` → Edge, `firefox-2` → Firefox.
   const browserName = (id) => id.replace(/-(this-computer|dell|on-\S+)$/, '').replace(/-\d+$/, '').replace(/^\w/, (c) => c.toUpperCase());
+  const peers = () => fedInfo?.peers || [];
+  const peerName = (id) => peers().find((p) => p.node === id)?.name || (id || '').slice(0, 6);
   const siteName = (site) => {
-    const browser = site.split('@')[1] || status?.sites?.find((s) => s.site === site)?.browser;
-    return (siteLabel[familyOf(site)] || site) + ' · ' + (browser ? browserName(browser) : '默认');
+    const { family, browser, node } = splitSite(site);
+    const b = browser || status?.sites?.find((s) => s.site === site)?.browser;
+    return (siteLabel[family] || family) + ' · ' + (b ? browserName(b) : '默认') + (node ? ' @ ' + peerName(node) : '');
   };
-  const provider = (site) => '<span class="provider" aria-hidden="true">' + esc(site[0]?.toUpperCase()) + '</span>';
+  const provider = (site) => '<span class="provider" aria-hidden="true">' + esc(site[0]?.toUpperCase()) + '</span>' + (nodeOf(site) ? '<span class="tag remote" title="在已配对的 bridge ' + esc(peerName(nodeOf(site))) + ' 上">远程</span>' : '');
   // Group by provider, with unavailable browsers last in each group.
   const siteOrder = (a, b) => {
     const f = (k) => { const i = ['muse', 'hark'].indexOf(familyOf(k)); return i < 0 ? 9 : i; };
     const d = f(a) - f(b); if (d) return d;
+    const na = nodeOf(a) ? 1 : 0, nb = nodeOf(b) ? 1 : 0; if (na !== nb) return na - nb;
+    const pn = peerName(nodeOf(a)).localeCompare(peerName(nodeOf(b))); if (pn) return pn;
     const off = (k) => ((status?.blocked || {})[k] ? 1 : 0);
     const o = off(a) - off(b); if (o) return o;
     const ba = a.includes('@') ? 1 : 0, bb = b.includes('@') ? 1 : 0;
@@ -548,7 +593,7 @@
     try {
       const cached = await api('GET', '/api/tasks?cached=1');
       if (version !== listVersion) return;
-      const pending = Object.keys(cached).filter(site => refresh || cached[site].stale);
+      const pending = Object.keys(cached).filter(site => refresh || cached[site].stale || site.startsWith('@'));
       taskLists = cached;
       for (const site of pending) taskLists[site].loading = true;
       const paint = () => {
@@ -558,6 +603,8 @@
         overviewHint = waiting ? '正在读取会话…' : failed ? '读取失败，请刷新会话列表' : '暂无可打开的会话';
         $('#tasksAt').textContent = waiting ? '正在更新 ' + waiting + ' 个站点…' :
           failed ? failed + ' 个站点读取失败' : '更新于 ' + hm(Date.now());
+        // A selected remote task whose peer was unpaired: drop the selection so the overview repaints.
+        if (selected && nodeOf(selected.site) && !taskLists[selected.site] && !pending.includes(selected.site)) { selected = null; localStorage.removeItem(LS.chat); }
         renderTasks();
         // A saved deep link can point at a thread no longer listed, with no composer.
         // Restore only after this site's results arrive. A user's click always takes precedence.
@@ -580,7 +627,7 @@
           result = await api('GET', '/api/tasks?site=' + encodeURIComponent(site) + (refresh ? '&refresh=1' : ''));
         } catch (e) { result = { tasks:cached[site].tasks, error:e.message }; }
         if (version !== listVersion) return;
-        taskLists[site] = result;
+        if (site.startsWith('@') && result && !result.tasks) { delete taskLists[site]; for (const k of Object.keys(result)) taskLists[k] = result[k]; } else taskLists[site] = result;
         paint();
       }));
     } catch (e) {
@@ -630,6 +677,7 @@
       const blocked = (status?.blocked || {})[site] || '';
       if (blocked) g.classList.add('blocked');
       g.dataset.family = familyOf(site);
+      if (nodeOf(site)) g.classList.add('remote');
       g.innerHTML = '<div class="title">' + provider(site) + '<span class="name">' + esc(siteName(site)) + '</span>' +
         (blocked ? '<span class="badge off" title="' + esc(blocked) + '">无额度</span>' : '') + '<span class="cnt">' + (t.loading ? '更新中…' : shownTasks.length) + '</span></div>';
       for (const task of shownTasks) {
@@ -996,7 +1044,7 @@
     catch (e) { toast('加载更早消息失败：' + e.message); }
     finally { myTx.loading = false; if (tx === myTx) renderTx(); }
   }
-  const toast = (m, kind) => { const d = document.createElement('div'); d.className = 'banner' + (kind === 'error' ? ' error' : ''); d.textContent = m; $('#notices').prepend(d); setTimeout(() => d.remove(), kind === 'error' ? 12000 : 4000); };
+  const toast = (m, kind) => { const d = document.createElement('div'); d.className = 'banner' + (kind === 'error' ? ' error' : ''); d.textContent = m; $('#notices').prepend(d); setTimeout(() => d.remove(), kind === 'error' ? 12000 : 6000); };
   convEl.addEventListener('scroll', () => {
     if (!selected) return;
     tx.stick = convEl.scrollTop + convEl.clientHeight >= convEl.scrollHeight - 40;
@@ -1044,6 +1092,62 @@
 
 
   // ---- status ----
+
+  // ---- federation: paired peer hubs (protocol in rs/hub/src/federate.rs) ----
+  // Pairing: A types B's address -> A shows a PIN -> B's user types it -> both sides hold a pair token.
+  // The PIN lives in A's memory for 5 min, one-shot, 3 wrong tries cancel it. Never stored, never logged.
+  let pinTimer = null;
+  function renderPeers() {
+    const box = $('#pairPin');
+    if (!fedInfo?.pin) { box.hidden = true; if (pinTimer) { clearInterval(pinTimer); pinTimer = null; } }
+    else {
+      box.hidden = false; $('#pinText').textContent = fedInfo.pin;
+      const tick = () => { const left = Math.max(0, Math.round((fedInfo.pinUntil - Date.now()) / 1000)); $('#pinTtl').textContent = left ? left + ' s 内有效' : '已过期'; if (!left && pinTimer) { clearInterval(pinTimer); pinTimer = null; fedInfo.pin = null; box.hidden = true; } };
+      tick(); if (!pinTimer) pinTimer = setInterval(tick, 1000);
+    }
+    const list = peers();
+    const header = document.querySelector('nav button[data-tab="peers"]');
+    header.textContent = list.length ? '节点 · ' + list.length : '节点';
+    header.classList.toggle('paired', !!list.length);
+    setText($('#fedNode'), fedInfo?.node ? fedInfo.node.name + '  (' + fedInfo.node.id + ')' : '…');
+    setText($('#fedAddr'), location.hostname + ':' + location.port);
+    setHtml($('#peers tbody'), list.map((p) => `<tr><td>${esc(p.name)}</td><td class="mono">${esc(p.node)}</td><td class="mono">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td><button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`).join('') || '<tr><td colspan=5 class="hint">还没有配对的 bridge</td></tr>');
+    $('#peers tbody').querySelectorAll('[data-unpair]').forEach((b) => b.onclick = () => unpairPeer(b.dataset.unpair));
+    // A pending PIN issued on the OTHER side is typed here: the address box is what the user typed for the peer.
+    const pin = $('#peerPin').value.trim(), addr = $('#peerJoinAddr').value.trim();
+    $('#peerJoinBtn').disabled = !(/^\d{6}$/.test(pin) && addr);
+  }
+  async function loadPeers() {
+    try { const r = await api('GET', '/api/fed/peers'); fedInfo = { ...fedInfo, ...r }; } catch (e) { toast('读取节点失败：' + e.message, 'error'); }
+    renderPeers();
+  }
+  $('#peerPairBtn').onclick = async () => {
+    const addr = $('#peerAddr').value.trim(); if (!addr) { $('#peerAddr').focus(); return; }
+    const b = $('#peerPairBtn'); b.disabled = true;
+    try { const r = await api('POST', '/api/fed/pair', { addr }); fedInfo = { ...(fedInfo || {}), pin: r.pin, pinUntil: Date.now() + (r.ttlSec || 300) * 1000 }; renderPeers(); toast('PIN 已生成，到 ' + r.addr + ' 的「节点」页输入它'); }
+    catch (e) { toast('生成 PIN 失败：' + e.message, 'error'); }
+    finally { b.disabled = false; }
+  };
+  $('#pinCancel').onclick = () => { fedInfo.pin = null; renderPeers(); };
+  $('#peerJoinAddr').addEventListener('input', renderPeers);
+  // 6 digits typed -> submit; the field is a password control so shoulder-surfers see nothing.
+  $('#peerPin').addEventListener('input', () => { renderPeers(); if ($('#peerJoinBtn').disabled === false) $('#peerJoinBtn').click(); });
+  $('#peerJoinBtn').onclick = async () => {
+    const addr = $('#peerJoinAddr').value.trim(), pin = $('#peerPin').value.trim();
+    const b = $('#peerJoinBtn'); b.disabled = true; b.textContent = '配对中…';
+    try { const r = await api('POST', '/api/fed/join', { addr, pin }); toast('已配对：' + r.peer.name); $('#peerPin').value = ''; fedInfo.peers = [...(fedInfo.peers || []), { ...r.peer, addr }]; renderPeers(); loadTasks(false); }
+    catch (e) { toast('配对失败：' + e.message + (e.message.includes('not recognised') ? '（PIN 不对或已过期，请让对方重新生成）' : ''), 'error'); }
+    finally { b.textContent = '确认配对'; renderPeers(); }
+  };
+  async function unpairPeer(node) {
+    const p = peers().find((x) => x.node === node);
+    if (!confirm('断开与 ' + (p?.name || node) + ' 的配对？对方也会看不到你的站点。')) return;
+    try { await api('POST', '/api/fed/unpair', { node }); fedInfo.peers = (fedInfo.peers || []).filter((x) => x.node !== node); renderPeers(); loadTasks(false); toast('已断开'); }
+    catch (e) { toast('断开失败：' + e.message, 'error'); }
+  }
+  // Keep the peer list fresh (another console may have paired/unpaired) without hammering: every 30 s, and on tab open.
+  setInterval(() => { if (document.visibilityState === 'visible' && !DENIED) loadPeers(); }, 30000);
+  loadPeers();
   async function loadStatus() {
     if (DENIED) return;
     try {

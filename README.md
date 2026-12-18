@@ -215,6 +215,27 @@ test/console_smoke.py   Playwright 冒烟（AGENT_BRIDGE_URL / AGENT_BRIDGE_WEB_
 ```
 消息 id 用与 Node 版相同的 FNV-1a + base36 和同样的时间解析，所以两个 hub 的转录 id 逐一相同，控制台缓存通用。
 
+## 多台机器：节点配对（federation）
+
+每台跑 hub 的机器是一个**对等节点**，配对后两边的站点互相可见、可以互发。没有主从，没有中心。
+
+```
+A（你的面板）──── pair token ────▶ B（另一台，可以有多个浏览器）
+   │ 配对后 A 看到 B 的站点 muse@helium@<B的id>      │ B 也看到 A 的
+   └─ 发消息 → B 的 hub → B 的 relay → B 的浏览器 ◀──┘ 锁和完成判定留在 B
+```
+
+**配对流程**（都在网页控制台「节点」页）：
+1. A 输入 B 的 `ip:port` → 「生成 PIN」，A 显示 6 位 PIN（5 分钟内有效，一次性，输错 3 次作废）
+2. 到 B 的「节点」页「接受配对」：输入 A 的 `ip:port` + 那个 PIN（`password` 控件，旁人看不见；输满 6 位自动提交）
+3. 两边都变成「已配对」，任务列表按节点分组、带「远程」角标
+
+**断开**：任一边点「断开」，**两边同时**忘记对方（发起方用 pair token 通知对方）。PIN 不存、不记日志；配对后靠随机 pair token（`.runtime/peers.json`，已 gitignore）。
+
+**边界**：配对后对方能**读写你浏览器里的 muse / hark 会话**（这就是目的），但**不能**改你的 config、不能升级你的 exe、看不到你的控制台 token。只在局域网（hub 已监听 `0.0.0.0`），跨网络自己走 Tailscale。对方离线：站点灰掉显示「离线」，不阻塞本地。
+
+协议：`GET /api/fed/info`、`POST /api/fed/{pair,join,accept,unpair,forget}`、`GET /api/fed/peers`（`rs/hub/src/federate.rs`）。站点键 `:site[@browser]@node`，无浏览器的站点写成 `site@@node` 保证两个 `@`。
+
 ## 已知限制 / 待做
 - **IM 通道未移植**（见上）；`/mcp`、附件下载、主动通知轮询、孤儿标签页提醒也待移植
 - 完成判定：文本静默 3 次轮询；长回复中途停顿 >9 s 会提前判定

@@ -1,6 +1,7 @@
 //! Built-in web console (src/web/server.ts): serves public/index.html and a JSON + SSE API under /api/*.
 //! Auth: bearer token (or ?token= for SSE).
 use crate::config::Config;
+use crate::federate::{node_of, Federate};
 use crate::hub::Hub;
 use crate::session::Sessions;
 use crate::session::TaskRef;
@@ -32,6 +33,7 @@ pub struct WebDeps {
     pub public_dir: PathBuf,
     pub sites: Vec<(String, String, Option<String>)>, // (site, tab, browser)
     pub updater: Arc<crate::update::Updater>,
+    pub fed: Arc<Federate>,
 }
 
 pub async fn serve(deps: Arc<WebDeps>, addr: SocketAddr, log: Arc<dyn Fn(String) + Send + Sync>) -> Result<()> {
@@ -48,7 +50,11 @@ pub async fn serve(deps: Arc<WebDeps>, addr: SocketAddr, log: Arc<dyn Fn(String)
 
 fn authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> bool {
     let h = req.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if let Some(t) = h.strip_prefix("Bearer ") { if t == deps.token { return true; } }
+    if let Some(t) = h.strip_prefix("Bearer ") {
+        if t == deps.token { return true; }
+        // A paired peer's token is as good as the console token: pairing is the user's explicit grant.
+        if deps.fed.peers().iter().any(|p| p.token == t) { return true; }
+    }
     for kv in query.split('&') { if let Some((k, v)) = kv.split_once('=') { if k == "token" && v == deps.token { return true; } } }
     false
 }
@@ -101,6 +107,13 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             Err(_) => return Ok(eresp(StatusCode::NOT_FOUND, "index.html missing")),
         }
     }
+
+    // ---- federation (peer hubs) ----
+    // These answer without the console token: peers authenticate with their pair token (or the one-time PIN).
+    if path.starts_with("/api/fed/") {
+        let op = path.trim_start_matches("/api/fed/").to_string();
+        return Ok(fed_handle(deps.clone(), &method, &op, &q, req).await);
+    }
     if !authorized(&deps, &req, &query) {
         return Ok(eresp(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
@@ -126,14 +139,59 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     }
     if method == Method::GET && path == "/api/tasks" {
         if q.get("cached").map(|v| v == "1").unwrap_or(false) {
-            return Ok(jresp(StatusCode::OK, serde_json::to_value(deps.sessions.cached_lists()).unwrap_or(Value::Null)));
+            let mut lists = deps.sessions.cached_lists();
+            // Paired peers: a stale, empty entry per peer so the console fetches it like any stale site.
+            for p in deps.fed.peers() { lists.insert(format!("@{}", p.node), crate::types::TaskListEntry { tasks: vec![], error: None, stale: Some(true) }); }
+            return Ok(jresp(StatusCode::OK, serde_json::to_value(lists).unwrap_or(Value::Null)));
         }
         let refresh = q.get("refresh").map(|v| v == "1").unwrap_or(false);
         if let Some(site) = q.get("site") {
+            if let Some(node) = site.strip_prefix('@') {
+                // The peer's placeholder: answer with its sites under node-qualified keys (and NOT the placeholder
+                // itself, so the console drops the "@node" entry and paints the real groups).
+                let mut out = std::collections::BTreeMap::new();
+                match deps.fed.call_timeout(node, "GET", "tasks", None, Some(std::time::Duration::from_secs(45))).await {
+                    Ok(v) => if let Some(m) = v.as_object() {
+                        for (s, e) in m { if crate::federate::node_of(s).is_none() && !s.starts_with('@') {
+                            let tasks: Vec<crate::types::Task> = e["tasks"].as_array().map(|a| a.iter().filter_map(|t| serde_json::from_value(t.clone()).ok()).collect()).unwrap_or_default();
+                            out.insert(crate::federate::Federate::qualify(s, node), crate::types::TaskListEntry { tasks, error: e["error"].as_str().map(String::from), stale: Some(false) });
+                        } }
+                    },
+                    Err(e) => { let name = deps.fed.peers().iter().find(|p| p.node == node).map(|p| p.name.clone()).unwrap_or_default(); out.insert(format!("@{node}"), crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{name} 离线：{e}")), stale: None }); }
+                }
+                return Ok(jresp(StatusCode::OK, serde_json::to_value(out).unwrap_or(Value::Null)));
+            }
+            if let Some(node) = node_of(site) {
+                let local = crate::federate::unqualify(site).to_string();
+                let entry = match deps.fed.call_timeout(node, "GET", &format!("tasks?site={}", urlencode(&local)), None, Some(std::time::Duration::from_secs(45))).await {
+                    Ok(v) => crate::types::TaskListEntry { tasks: v["tasks"].as_array().map(|a| a.iter().filter_map(|t| serde_json::from_value(t.clone()).ok()).collect()).unwrap_or_default(), error: None, stale: Some(false) },
+                    Err(e) => crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{} 离线：{e}", deps.fed.peers().iter().find(|p| p.node == node).map(|p| p.name.clone()).unwrap_or_default())), stale: None },
+                };
+                let mut out = std::collections::BTreeMap::new(); out.insert(site.clone(), entry);
+                return Ok(jresp(StatusCode::OK, serde_json::to_value(out).unwrap_or(Value::Null)));
+            }
             if !deps.hub.sites().iter().any(|s| s == site) { return Ok(eresp(StatusCode::BAD_REQUEST, "unknown site")); }
             return Ok(jresp(StatusCode::OK, serde_json::to_value(deps.sessions.task_list(site, refresh).await).unwrap_or(Value::Null)));
         }
-        return Ok(jresp(StatusCode::OK, serde_json::to_value(deps.sessions.task_lists(refresh).await).unwrap_or(Value::Null)));
+        let mut lists = deps.sessions.task_lists(refresh).await;
+        // Peers' sites appear with a node suffix (muse@helium@<node>); an unreachable peer yields an error entry, never a hang.
+        for p in deps.fed.peers() {
+            // Peers' cached lists first (no page reads, instant); a cold peer answers empty, then we ask once for the real list.
+            let timeout = std::time::Duration::from_secs(45);
+            let got = match deps.fed.call_timeout(&p.node, "GET", "tasks?cached=1", None, Some(timeout)).await {
+                Ok(v) if v.as_object().map(|m| m.values().any(|e| e["tasks"].as_array().map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false) => Ok(v),
+                _ => deps.fed.call_timeout(&p.node, "GET", "tasks", None, Some(timeout)).await,
+            };
+            match got {
+                Ok(v) => {
+                    if let Some(m) = v.as_object() {
+                        for (site, entry) in m { if crate::federate::node_of(site).is_none() && !site.starts_with('@') { lists.insert(crate::federate::Federate::qualify(site, &p.node), serde_json::from_value(entry.clone()).unwrap_or_default()); } }
+                    }
+                }
+                Err(e) => { lists.insert(format!("@{}", p.node), crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{} 离线：{e}", p.name)), stale: Some(true) }); }
+            }
+        }
+        return Ok(jresp(StatusCode::OK, serde_json::to_value(lists).unwrap_or(Value::Null)));
     }
     if method == Method::GET && path == "/api/history" {
         let ck = q.get("chatKey").cloned().unwrap_or_default();
@@ -174,6 +232,11 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         let r: TaskRef = serde_json::from_value(v.clone()).unwrap_or_default();
         if r.site.is_empty() || r.name.is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "site and name are required")); }
         let op = path.trim_start_matches("/api/session/").to_string();
+        // Federated site: forward to the peer with the node suffix stripped.
+        if let Some(node) = node_of(&r.site) {
+            let mut v2 = v.clone(); v2["site"] = Value::String(crate::federate::unqualify(&r.site).to_string());
+            return Ok(match deps.fed.call(node, "POST", &format!("session/{op}"), Some(v2)).await { Ok(x) => jresp(StatusCode::OK, x), Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()) });
+        }
         let result: anyhow::Result<Value> = match op.as_str() {
             "open" => deps.sessions.open(&r).await.map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
             "read" => deps.sessions.read(&r).await.map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
@@ -213,6 +276,17 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         let timeout = v["timeoutMs"].as_u64();
         let _ = timeout;
         if r.site.is_empty() || r.name.is_empty() || text.is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "site, task, text are required")); }
+        // Federated site: the peer runs the ask and its own bus emits the reply; mirror it here so this console's SSE sees it too.
+        if let Some(node) = node_of(&r.site) {
+            let mut v2 = v.clone(); v2["site"] = Value::String(crate::federate::unqualify(&r.site).to_string());
+            let site = r.site.clone(); let name = r.name.clone(); let d = deps.clone();
+            let res = match d.fed.call_timeout(node, "POST", "ask", Some(v2), Some(std::time::Duration::from_millis(d.hub.tracker.timeout_ms + 30_000))).await {
+                Ok(x) => { let text = x["text"].as_str().unwrap_or("").to_string(); let to = x["timedOut"].as_bool().unwrap_or(false);
+                    d.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": format!("web:{}:{}", site, name), "text": text, "timedOut": to, "site": site, "task": name })); x }
+                Err(e) => json!({ "outcome": "error", "error": e.to_string() }),
+            };
+            return Ok(jresp(StatusCode::OK, res));
+        }
         return Ok(match deps.sessions.ask(&r.into(), text, vec![], timeout).await { Ok(v) => jresp(StatusCode::OK, v), Err(e) => eresp(StatusCode::BAD_REQUEST, &e.to_string()) });
     }
     if method == Method::GET && path == "/api/attachment" {
@@ -231,6 +305,89 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
 }
 
 
+/// Pairing handshake (all under /api/fed/). Pair-token or PIN authenticated, not the console token.
+///   GET  info                        -> { node, paired }   (anyone: lets a peer verify the address before pairing)
+///   POST pair   { addr }             -> { pin }             (console token: the user is adding a peer, we issue a PIN)
+///   POST join   { addr, pin }        -> sends our node + the PIN to the peer's fed/accept; both sides now paired
+///   POST accept { addr, pin, node }  -> a peer claims the PIN we issued in `pair`; returns our node + a fresh pair token
+///   GET  peers / POST unpair { node } (console token)
+async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<String, String>, req: Request<Incoming>) -> Response<Boxed> {
+    fn jresp(s: StatusCode, v: Value) -> Response<Boxed> { json_resp(s, v).map(|b| b.boxed()) }
+    fn eresp(s: StatusCode, m: &str) -> Response<Boxed> { err_resp(s, m).map(|b| b.boxed()) }
+    let fed = deps.fed.clone();
+    let me = fed.node_info();
+    let bearer = req.headers().get("authorization").and_then(|v| v.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").to_string();
+    let console = bearer == deps.token;
+
+    if *method == Method::GET && op == "info" {
+        let paired = fed.peers().iter().any(|p| p.token == bearer);
+        return jresp(StatusCode::OK, json!({ "node": me, "paired": paired, "version": crate::update::CURRENT }));
+    }
+    if console && *method == Method::GET && op == "peers" {
+        let peers: Vec<Value> = fed.peers().into_iter().map(|p| json!({ "node": p.node, "name": p.name, "addr": p.addr, "pairedAt": p.paired_at, "lastSeen": p.last_seen })).collect();
+        return jresp(StatusCode::OK, json!({ "node": me, "peers": peers }));
+    }
+    let body = serde_json::from_slice::<Value>(&read_body(req).await).unwrap_or(Value::Null);
+    if *method == Method::POST && op == "pair" {
+        if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
+        let Some(addr) = body["addr"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "addr required") };
+        return match fed.begin_pair(addr) { Ok(pin) => jresp(StatusCode::OK, json!({ "pin": pin, "addr": fed_addr(addr), "ttlSec": crate::federate::PIN_TTL.as_secs() })), Err(e) => eresp(StatusCode::BAD_REQUEST, &e.to_string()) };
+    }
+    if *method == Method::POST && op == "join" {
+        if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
+        let (Some(addr), Some(pin)) = (body["addr"].as_str(), body["pin"].as_str()) else { return eresp(StatusCode::BAD_REQUEST, "addr and pin required") };
+        // The PIN is the one the PEER's console is showing; send it there together with who we are.
+        return match fed.call_unpaired(addr, "POST", "fed/accept", Some(json!({ "addr": addr, "pin": pin, "node": me })), None).await {
+            Ok((200, v)) => {
+                let node = serde_json::from_value::<crate::federate::NodeInfo>(v["node"].clone()).unwrap_or_default();
+                let token = v["token"].as_str().unwrap_or("").to_string();
+                if node.id.is_empty() || token.is_empty() { return eresp(StatusCode::BAD_GATEWAY, "peer returned no node/token"); }
+                fed.complete_pair(addr, &node, &token);
+                jresp(StatusCode::OK, json!({ "ok": true, "peer": { "node": node.id, "name": node.name } }))
+            }
+            Ok((code, v)) => eresp(StatusCode::BAD_GATEWAY, &format!("peer said {code}: {}", v["error"].as_str().unwrap_or(""))),
+            Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
+        };
+    }
+    if *method == Method::POST && op == "accept" {
+        // A peer presents the PIN we issued. `pair` keyed the pending entry by the address as OUR user typed it,
+        // and the peer sends that same string back (we passed it along in `join`), so both sides agree on the key.
+        let (Some(pin), Some(addr)) = (body["pin"].as_str(), body["addr"].as_str()) else { return eresp(StatusCode::BAD_REQUEST, "pin and addr required") };
+        let node = serde_json::from_value::<crate::federate::NodeInfo>(body["node"].clone()).unwrap_or_default();
+        if node.id.is_empty() { return eresp(StatusCode::BAD_REQUEST, "node required"); }
+        if node.id == me.id { return eresp(StatusCode::BAD_REQUEST, "cannot pair with yourself"); }
+        deps.hub.bus.log("info", format!("fed/accept from {} node={} pin_len={}", addr, node.id, pin.len()));
+        return match fed.accept(pin, &node) {
+            Ok((me, token)) => jresp(StatusCode::OK, json!({ "node": me, "token": token })),
+            Err(e) => eresp(StatusCode::FORBIDDEN, &e.to_string()),
+        };
+    }
+    if *method == Method::POST && op == "forget" {
+        // The peer that holds a pair token with us asks us to drop it. Only a real peer can know the token.
+        let from = fed.peers().iter().find(|p| p.token == bearer).map(|p| p.node.clone());
+        let Some(from) = from else { return eresp(StatusCode::UNAUTHORIZED, "not a peer") };
+        let _ = body["node"].as_str();
+        let _ = fed.unpair(&from);
+        return jresp(StatusCode::OK, json!({ "ok": true }));
+    }
+    if console && *method == Method::POST && op == "unpair" {
+        let Some(node) = body["node"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "node required") };
+        // Tell the peer first (best effort, with the pair token we are about to drop) so both sides forget each other.
+        let peer = fed.peers().into_iter().find(|p| p.node == node);
+        if let Some(p) = &peer { let _ = fed.call(node, "POST", "fed/forget", Some(json!({ "node": fed.node_info().id }))).await; }
+        return if fed.unpair(node) { jresp(StatusCode::OK, json!({ "ok": true })) } else { eresp(StatusCode::NOT_FOUND, "not paired") };
+    }
+    let _ = q;
+    eresp(StatusCode::NOT_FOUND, "unknown fed op")
+}
+
+fn fed_addr(addr: &str) -> String { crate::federate::normalize_addr(addr).unwrap_or_else(|_| addr.to_string()) }
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() { match b { b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char), _ => out.push_str(&format!("%{b:02X}")) } }
+    out
+}
 fn urldecode(s: &str) -> String {
     let b = s.as_bytes(); let mut out = Vec::new(); let mut i = 0;
     while i < b.len() {
