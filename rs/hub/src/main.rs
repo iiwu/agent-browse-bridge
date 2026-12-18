@@ -43,18 +43,7 @@ fn log_fn() -> Arc<dyn Fn(String) + Send + Sync> {
 }
 
 async fn run() -> Result<()> {
-    let root = std::env::var("AGENT_BRIDGE_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        // <root>/rs/hub/target/release/x.exe -> <root>
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
-        let mut p = exe.as_path();
-        for _ in 0..6 {
-            if let Some(parent) = p.parent() {
-                if parent.file_name().and_then(|n| n.to_str()) == Some("hub") { return parent.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")); }
-                p = parent;
-            }
-        }
-        PathBuf::from(".")
-    });
+    let root = std::env::var("AGENT_BRIDGE_ROOT").map(PathBuf::from).unwrap_or_else(|_| find_root());
     let cfg_path = root.join("config.yaml");
     let cfg = config::Config::load(&cfg_path)?;
     let log = log_fn();
@@ -125,6 +114,38 @@ async fn run() -> Result<()> {
     (log)(format!("config: {}", cfg_path.display()));
     (log)(format!("web console: http://127.0.0.1:{port}/#token={web_token}"));
     web::serve(deps, addr, log.clone()).await
+}
+
+/// Where config.yaml / page / public live: the nearest ancestor of the executable (then of the cwd) that has a
+/// config.yaml, else <root>/rs/hub/target/release/x.exe -> <root>, else cwd. Works from a Release zip (exe next to
+/// config.yaml), from a cargo build, and from CI.
+fn find_root() -> PathBuf {
+    let has_cfg = |d: &std::path::Path| d.join("config.yaml").is_file();
+    if let Ok(exe) = std::env::current_exe() {
+        let mut p: &std::path::Path = &exe;
+        while let Some(parent) = p.parent() {
+            if has_cfg(parent) { return parent.to_path_buf(); }
+            p = parent;
+        }
+        let mut p: &std::path::Path = &exe;
+        for _ in 0..6 {
+            if let Some(parent) = p.parent() {
+                if parent.file_name().and_then(|n| n.to_str()) == Some("hub") {
+                    if let Some(root) = parent.parent() { return root.to_path_buf(); }
+                }
+                p = parent;
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut p: &std::path::Path = &cwd;
+        while let Some(parent) = p.parent() {
+            if has_cfg(parent) { return parent.to_path_buf(); }
+            p = parent;
+        }
+        return cwd;
+    }
+    PathBuf::from(".")
 }
 
 fn dirs_home() -> PathBuf { std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(PathBuf::from).unwrap_or_default() }
