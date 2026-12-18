@@ -25,8 +25,8 @@ agent-bridge.exe                            # supervisor：拉起自己的 --hub
 
 ### 更新
 hub 启动 30 s 后及之后每 6 h 查一次 GitHub Releases；控制台页头显示 `v0.2.3`，有新版本时变成 `v0.2.3 → v0.2.4` 的胶囊并出现提示条。点它 → hub 从 Release 下载 `agent-bridge-<ver>-windows-x86_64.zip` → 解出 exe 写到 `agent-bridge.new.exe` → 留下 `agent-bridge.update` 标记 → supervisor 发现标记后 kill 子进程、把 `.new` 换成 `.exe`、重启 hub（实测 0.2.2 → 0.2.3 **17 s**，含下载；控制台 4 s 后自动刷新）。
-**私有仓库**要配 `web.releaseToken`（或环境变量 `AGENT_BRIDGE_RELEASE_TOKEN`，一个有 repo 读权限的 GitHub token）：GitHub 对匿名请求一律 404，且 `browser_download_url` 对私有仓库永远 404，所以下载走 `api.github.com/…/releases/assets/<id>` + `Accept: application/octet-stream`。公开仓库不需要 token。
-CI：推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建（`--locked`，改版本号记得让 Cargo.lock 跟上）、冒烟（`--hub` 在 :3299 回答 health）、打包（exe + page + public + config.example + scripts）、发 Release。首个正式包是 `v0.2.3`（0.2.0–0.2.2 是验证更新链路时的中间版本）。
+公开仓库不需要任何配置。**私有仓库**要配 `web.releaseToken`（或环境变量 `AGENT_BRIDGE_RELEASE_TOKEN`，一个有 repo 读权限的 GitHub token）：GitHub 对匿名请求一律 404，且 `browser_download_url` 对私有仓库永远 404，所以下载走 `api.github.com/…/releases/assets/<id>` + `Accept: application/octet-stream`（两条路径代码都走，有无 token 自动切换）。
+CI：推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建（`--locked`，改版本号记得让 Cargo.lock 跟上）、冒烟（`--hub` 在 :3299 回答 health）、打包（exe + page + public + config.example + scripts）、发 Release。首个正式包是 `v0.2.4`（0.2.0–0.2.3 是验证更新链路时的中间版本）。
 
 ## Web 控制台（单文件 HTML，无前端依赖）
 启动后日志打印带 token 的地址（可用 `web.token` 或环境变量 `AGENT_BRIDGE_WEB_TOKEN` 固定 token）。仅监听 127.0.0.1，API 需要 `Authorization: Bearer <token>`。

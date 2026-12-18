@@ -76,7 +76,7 @@ impl Updater {
     async fn check_inner(&self) -> Result<Option<(String, String)>> {
         let client = reqwest_shim()?;
         let token = self.token.lock().clone();
-        let resp = client.get(format!("https://api.github.com/repos/{REPO}/releases/latest")).header("User-Agent", "agent-bridge").bearer_auth(token).send().await.map_err(|e| anyhow!("github: {e}"))?;
+        let resp = get_authed(&client, &format!("https://api.github.com/repos/{REPO}/releases/latest"), &token, None).send().await.map_err(|e| anyhow!("github: {e}"))?;
         if !resp.status().is_success() { bail!("github: HTTP {}", resp.status()); }
         let v: Value = resp.json().await.map_err(|e| anyhow!("github: {e}"))?;
         let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
@@ -115,7 +115,7 @@ impl Updater {
     async fn install_inner(&self, tag: &str, url: &str) -> Result<String> {
         let client = reqwest_shim()?;
         let token = self.token.lock().clone();
-        let bytes = client.get(url).header("User-Agent", "agent-bridge").header("Accept", "application/octet-stream").bearer_auth(token).send().await.map_err(|e| anyhow!("download: {e}"))?.error_for_status().map_err(|e| anyhow!("download: {e}"))?.bytes().await.map_err(|e| anyhow!("download: {e}"))?;
+        let bytes = get_authed(&client, url, &token, Some("application/octet-stream")).send().await.map_err(|e| anyhow!("download: {e}"))?.error_for_status().map_err(|e| anyhow!("download: {e}"))?.bytes().await.map_err(|e| anyhow!("download: {e}"))?;
         let exe_bytes = extract_exe(&bytes)?;
         let _ = tag;
         let new = self.exe.with_extension("new.exe");
@@ -129,6 +129,13 @@ impl Updater {
         std::fs::write(&marker, format!("{}\n", tag))?;
         Ok(tag.to_string())
     }
+}
+
+/// GET with the token only when one is configured (an empty `Authorization: Bearer ` header is rejected as 401).
+fn get_authed(client: &reqwest::Client, url: &str, token: &str, accept: Option<&str>) -> reqwest::RequestBuilder {
+    let rb = client.get(url).header("User-Agent", "agent-bridge");
+    let rb = match accept { Some(a) => rb.header("Accept", a), None => rb };
+    if token.is_empty() { rb } else { rb.bearer_auth(token) }
 }
 
 fn reqwest_shim() -> Result<reqwest::Client> {
