@@ -39,7 +39,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
           else echo "version=$(grep -m1 '^version' rs/hub/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
 
-      - name: Smoke: the binary answers --hub on a scratch port
+      - name: "Smoke: the binary answers --hub on a scratch port"
         shell: bash
         run: |
           mkdir -p smoke/public && cp -r public smoke/ && cp -r page smoke/ 2>/dev/null || true
