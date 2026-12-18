@@ -573,7 +573,7 @@
   const ICON_ADD = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   function renderNodeTabs() {
     const bar = $('#nodeTabs'); if (!bar) return;
-    const countOf = (id) => siteKeys().filter((s) => id === 'local' ? !nodeOf(s) : nodeOf(s) === id).reduce((n, s) => n + (taskLists[s]?.tasks?.length || 0), 0);
+    const countOf = (id) => allSiteKeys().filter((s) => id === 'local' ? !nodeOf(s) : nodeOf(s) === id).reduce((n, s) => n + (taskLists[s]?.tasks?.length || 0), 0);
     const mk = (id, label, icon, cls) => { const b = document.createElement('button'); b.className = 'ntab' + (cls ? ' ' + cls : ''); b.role = 'tab'; b.dataset.node = id; b.setAttribute('aria-selected', String(nodeSel === id)); b.innerHTML = '<span class="nico">' + icon + '</span><span class="nl">' + esc(label) + '</span><span class="cnt">' + countOf(id) + '</span>'; b.onclick = () => setNodeSel(id); b.title = id === 'local' ? '本机的站点' : '已配对的 bridge ' + label; return b; };
     bar.replaceChildren(mk('local', fedInfo?.node?.name || '本机', ICON_LOCAL, ''));
     for (const p of peers()) {
