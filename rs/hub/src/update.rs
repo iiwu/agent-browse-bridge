@@ -129,6 +129,7 @@ impl Updater {
         // Page scripts and the console travel in the same zip: stage them next to the exe so the supervisor swaps
         // them in with it (otherwise a self-updated install keeps the OLD index.html — the exe and the page must match).
         let staged = self.stage_assets(&bytes)?;
+        eprintln!("update: staged {staged} asset files to {}", self.exe.with_extension("assets").display());
         let new = self.exe.with_extension("new.exe");
         {
             let mut f = std::fs::File::create(&new).with_context(|| format!("write {}", new.display()))?;
