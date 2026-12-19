@@ -61,6 +61,10 @@ async fn run() -> Result<()> {
 
     // Adapters: one per `tabs` entry in config.yaml (hark, muse, site@browser …).
     let bus = Arc::new(hub::Bus::default());
+    // Adapter diagnostics go to the hub log AND the console's log pane (they used to be file-only, which made a
+    // failure on a peer machine impossible to read from here).
+    let bus_for_log = bus.clone();
+    let log = { let base = log_fn(); Arc::new(move |m: String| { base(m.clone()); bus_for_log.log("debug", m); }) as Arc<dyn Fn(String) + Send + Sync> };
     let mut adapters: HashMap<String, Arc<dyn SiteAdapter>> = HashMap::new();
     let mut sites_out = Vec::new();
     for (site, tab) in &cfg.tabs {
