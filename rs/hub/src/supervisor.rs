@@ -24,6 +24,9 @@ const FAILS_BEFORE_KILL: u32 = 3;
 const LOCK_PORT: u16 = 3221;
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
+/// Set after a successful update: this supervisor's own code is the OLD build (it never restarts itself), so it
+/// must hand over to the new exe — spawn it, release the lock, exit without touching the running hub.
+static REEXEC: AtomicBool = AtomicBool::new(false);
 
 pub fn run_supervisor() {
     let foreground = env::args().any(|a| a == "--foreground");
@@ -41,14 +44,34 @@ pub fn run_supervisor() {
             return;
         }
     };
+    // The acceptor thread holds a second Arc; it stops on REEXEC so the socket really closes when we drop ours.
+    let listener = std::sync::Arc::new(listener);
+    let l2 = listener.clone();
     thread::spawn(move || {
-        for c in listener.incoming() {
-            drop(c);
+        while !REEXEC.load(Ordering::SeqCst) {
+            if let Ok(c) = l2.accept() { drop(c); }
         }
     });
 
     install_console_handler();
     sup.run();
+    if REEXEC.load(Ordering::SeqCst) {
+        // Release the lock FIRST (the child must be able to bind it), then start the new build and leave.
+        // The hub is left running: the new supervisor finds it on the health check and adopts it.
+        drop(listener);
+        thread::sleep(Duration::from_millis(300));
+        if let Ok(exe) = env::current_exe() {
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(&sup.root);
+            if foreground { cmd.arg("--foreground"); }
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if cfg!(windows) { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+            match cmd.spawn() {
+                Ok(c) => eprintln!("{} supervisor: handed over to pid {}", iso_now(), c.id()),
+                Err(e) => eprintln!("{} supervisor: hand-over failed ({e}); staying as the old build", iso_now()),
+            }
+        }
+    }
 }
 
 struct Supervisor {
@@ -89,7 +112,15 @@ impl Supervisor {
                     let _ = child.as_mut().map(|c| c.wait());
                     child = None;
                     match apply_update(&exe) {
-                        Ok(v) => { self.log(&format!("updated to {v}; restarting hub")); let _ = std::fs::write(exe.with_extension("update-result"), format!("ok {v}\n")); }
+                        Ok(v) => {
+                            self.log(&format!("updated to {v}; restarting hub"));
+                            let _ = std::fs::write(exe.with_extension("update-result"), format!("ok {v}\n"));
+                            // The hub restarts below; THIS process is still the old build and would never learn the new
+                            // swap logic (asset sync arrived after it started, so peers kept their old console page).
+                            // Hand over: the loop exits after restarting the hub, a fresh supervisor from the new exe
+                            // takes the lock and adopts the hub.
+                            REEXEC.store(true, Ordering::SeqCst);
+                        }
                         Err(e) => {
                             self.log(&format!("update failed: {e}"));
                             // Leave the reason where the hub can show it (status.version.error) — the supervisor log is invisible from the console.
@@ -99,6 +130,7 @@ impl Supervisor {
                     }
                     thread::sleep(Duration::from_millis(500));
                     self.start(&mut child, &mut started_at);
+                    if REEXEC.load(Ordering::SeqCst) { self.log("handing over to the new supervisor"); break; }
                     continue;
                 }
             }
