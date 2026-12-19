@@ -56,23 +56,10 @@ pub fn run_supervisor() {
     install_console_handler();
     sup.run();
     if REEXEC.load(Ordering::SeqCst) {
-        // Release the lock FIRST (the child must be able to bind it), then start the new build and leave.
-        // The hub is left running: the new supervisor finds it on the health check and adopts it.
-        // Give the freshly restarted hub time to bind its port before the new supervisor comes up to adopt it.
-        for _ in 0..40 { if healthy(sup.port) { break; } thread::sleep(Duration::from_millis(250)); }
+        // The update helper (running from .new.exe) is waiting for this pid to go away; release the lock and exit.
+        // It renames the files, syncs the assets and starts the new supervisor itself.
         drop(listener);
-        thread::sleep(Duration::from_millis(300));
-        if let Ok(exe) = env::current_exe() {
-            let mut cmd = Command::new(&exe);
-            cmd.current_dir(&sup.root);
-            if foreground { cmd.arg("--foreground"); }
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            if cfg!(windows) { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
-            match cmd.spawn() {
-                Ok(c) => eprintln!("{} supervisor: handed over to pid {}", iso_now(), c.id()),
-                Err(e) => eprintln!("{} supervisor: hand-over failed ({e}); staying as the old build", iso_now()),
-            }
-        }
+        return;
     }
 }
 
@@ -110,29 +97,29 @@ impl Supervisor {
             // renamed file until the next logon.
             if let Some(exe) = env::current_exe().ok() {
                 if update::pending_marker(&exe).is_some() {
+                    // The swap is done by a helper that runs from <exe>.new.exe — NOT this process: this exe is the one
+                    // being moved aside, and whatever holds it (an orphaned --hub from an old installer run, a scanner)
+                    // denies the rename with os error 5. The helper waits for us to exit, retries the renames, syncs
+                    // the assets, then starts the new supervisor. We just stop the hub and leave.
                     if let Some(c) = child.as_mut() { if !has_exited(c) { kill_tree(c.id()); } }
                     let _ = child.as_mut().map(|c| c.wait());
                     child = None;
-                    match apply_update(&exe) {
-                        Ok(v) => {
-                            self.log(&format!("updated to {v}; restarting hub"));
-                            let _ = std::fs::write(exe.with_extension("update-result"), format!("ok {v}\n"));
-                            // The hub restarts below; THIS process is still the old build and would never learn the new
-                            // swap logic (asset sync arrived after it started, so peers kept their old console page).
-                            // Hand over: the loop exits after restarting the hub, a fresh supervisor from the new exe
-                            // takes the lock and adopts the hub.
-                            REEXEC.store(true, Ordering::SeqCst);
-                        }
+                    let new = exe.with_extension("new.exe");
+                    let mut helper = Command::new(&new);
+                    helper.arg("--apply-update").arg(std::process::id().to_string())
+                        .current_dir(&self.root)
+                        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                    if cfg!(windows) { use std::os::windows::process::CommandExt; helper.creation_flags(0x0800_0000); }
+                    match helper.spawn() {
+                        Ok(h) => { self.log(&format!("update: helper pid {} applies it; supervisor exiting", h.id())); REEXEC.store(true, Ordering::SeqCst); break; }
                         Err(e) => {
-                            self.log(&format!("update failed: {e}"));
-                            // Leave the reason where the hub can show it (status.version.error) — the supervisor log is invisible from the console.
-                            let _ = std::fs::write(exe.with_extension("update-result"), format!("error {e}\n"));
+                            self.log(&format!("update failed: cannot start helper: {e}"));
+                            let _ = std::fs::write(exe.with_extension("update-result"), format!("error cannot start update helper: {e}\n"));
                             let _ = std::fs::remove_file(exe.with_extension("update"));
                         }
                     }
                     thread::sleep(Duration::from_millis(500));
                     self.start(&mut child, &mut started_at);
-                    if REEXEC.load(Ordering::SeqCst) { self.log("handing over to the new supervisor"); break; }
                     continue;
                 }
             }
@@ -331,29 +318,71 @@ fn split_cmd(cmd: &str) -> Vec<String> {
     out
 }
 
-/// `<exe>.new` + `<exe>.update` -> the new binary at `<exe>` (old one renamed to `<exe>.old`, removed on success).
-fn apply_update(exe: &Path) -> std::result::Result<String, String> {
-    let new = exe.with_extension("new.exe");
-    let old = exe.with_extension("old.exe");
+/// Runs from <exe>.new.exe after the supervisor spawned it and exited. Waits for supervisor `pid` to go away,
+/// moves <exe> aside and .new.exe into place (retrying: an orphaned --hub or a scanner may hold the file for a moment),
+/// syncs the staged assets, writes <exe>.update-result, starts the new supervisor.
+pub fn apply_update_helper(pid: u32) {
+    let log = |m: &str| eprintln!("{} update-helper: {m}", iso_now());
+    let Some(new) = env::current_exe().ok() else { return };
+    // We run from <exe>.new.exe: strip the ".new" to get the target path (with_extension would keep it).
+    let exe = { let f = new.file_name().and_then(|n| n.to_str()).unwrap_or(""); let stem = f.strip_suffix(".new.exe").unwrap_or(f).to_string(); new.with_file_name(format!("{stem}.exe")) };
     let marker = exe.with_extension("update");
+    let result = exe.with_extension("update-result");
     let version = std::fs::read_to_string(&marker).unwrap_or_default().trim().to_string();
-    if !new.exists() { return Err("no .new binary".into()); }
-    // Assets from the same Release (page scripts + console page) are staged in <exe>.assets; a half-copied set is
-    // worse than none, so only swap them after the binary moved in.
-    if !new.exists() { return Err("no .new binary".into()); }
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).map_err(|e| format!("move old aside: {e}"))?;
-    match std::fs::rename(&new, exe) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&old); let _ = std::fs::remove_file(&marker);
-            if let Err(e) = sync_assets(exe) { /* the binary is in; stale assets are survivable — the next update retries */ let _ = std::fs::write(exe.with_extension("assets-error"), format!("{e}\n")); }
-            Ok(if version.is_empty() { "?".into() } else { version })
+    let root = default_root();
+    // 1. wait for the supervisor (and any hub it owned) to exit
+    for _ in 0..80 { if !process_alive(pid) { break; } thread::sleep(Duration::from_millis(250)); }
+    thread::sleep(Duration::from_millis(300));
+    // 2. the swap, with retries: os error 5 means something still holds the file
+    let old = exe.with_extension("old.exe");
+    let mut last = String::new();
+    let mut done = false;
+    for attempt in 0..40 {
+        let _ = std::fs::remove_file(&old);
+        match std::fs::rename(&exe, &old) {
+            Ok(()) => match std::fs::rename(&new, &exe) {
+                Ok(()) => { done = true; break; }
+                Err(e) => { let _ = std::fs::rename(&old, &exe); last = format!("move new in: {e}"); }
+            },
+            Err(e) => { last = format!("move old aside: {e}"); if attempt % 8 == 7 { log(&format!("still blocked: {last}; retrying")); } }
         }
-        Err(e) => { let _ = std::fs::rename(&old, exe); Err(format!("move new in: {e}")) }
+        thread::sleep(Duration::from_millis(250));
     }
+    if !done {
+        let _ = std::fs::write(&result, format!("error {last}\n"));
+        let _ = std::fs::remove_file(&marker);
+        log(&format!("gave up: {last}"));
+    } else {
+        let _ = std::fs::remove_file(&old); let _ = std::fs::remove_file(&marker);
+        if let Err(e) = sync_assets(&exe) { let _ = std::fs::write(exe.with_extension("assets-error"), format!("{e}\n")); }
+        let _ = std::fs::write(&result, format!("ok {version}\n"));
+        log(&format!("updated to {version}"));
+    }
+    // 3. start the supervisor from the NEW exe (it adopts a running hub or starts one)
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if cfg!(windows) { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    if let Err(e) = cmd.spawn() { log(&format!("cannot start supervisor: {e}")); }
 }
 
-/// Copy <exe>.assets/page/* and <exe>.assets/public/* into the install root (the dir with config.yaml).
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        // OpenProcess / GetExitCodeProcess from kernel32 directly (no extra crate). PROCESS_QUERY_LIMITED_INFORMATION.
+        #[link(name = "kernel32")]
+        extern "system" { fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void; fn CloseHandle(h: *mut c_void) -> i32; fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32; }
+        let h = OpenProcess(0x1000, 0, pid);
+        if h.is_null() { return false; }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(h, &mut code);
+        CloseHandle(h);
+        ok != 0 && code == 259 // STILL_ACTIVE
+    }
+    #[cfg(not(windows))]
+    { let _ = pid; true }
+}
+
 fn sync_assets(exe: &Path) -> std::result::Result<(), String> {
     let dir = exe.with_extension("assets");
     if !dir.is_dir() { return Ok(()); }

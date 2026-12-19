@@ -27,6 +27,14 @@ use std::sync::Arc;
 
 fn main() -> Result<()> {
     // Role by argument: `--hub` is the hub (also what the supervisor spawns); anything else is the supervisor.
+    // The update helper: runs from <exe>.new.exe (the file that is NOT being moved), waits for the supervisor
+    // <pid> to exit, swaps the binaries, syncs assets, starts the new supervisor. See supervisor::apply_update_helper.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--apply-update") {
+        let pid = args.get(i + 1).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+        supervisor::apply_update_helper(pid);
+        return Ok(());
+    }
     if std::env::args().skip(1).any(|a| a == "--hub") {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         return rt.block_on(async { run().await });
