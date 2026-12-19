@@ -1,6 +1,8 @@
 (() => {
       const { base, index } = {{=nameParts_task_name}};
-      const title = (r) => { const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '').trim() : ''; };
+      // Row name: the [title] attribute, else the row's own text (right after a reload the attribute can lag behind
+      // the text on some muse builds, which made every never-opened side chat "not found").
+      const title = (r) => { const t = r.querySelector('[title]'); const a = t ? (t.getAttribute('title') || '').trim() : ''; if (a) return a; return (r.textContent || '').replace(/\s+/g, ' ').trim(); };
       const rows = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].filter((r) => title(r) === base);
       const r = rows[index] || rows[0]; if (!r) return 'none';
       r.scrollIntoView({ block: 'nearest' }); const b = r.getBoundingClientRect();
