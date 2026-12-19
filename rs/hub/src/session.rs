@@ -172,8 +172,10 @@ impl Sessions {
         let sig = adapter.signature().await.unwrap_or_default();
         let cached_sig = self.sig.lock().get(&key).cloned();
         if !r.full.unwrap_or(false) && !sig.is_empty() && cached_sig.as_deref() == Some(sig.as_str()) && !activity.busy {
+            eprintln!("read unchanged {key}: sig={sig:?}");
             return Ok(ReadOut { messages: vec![], has_more_older: true, task, url, showing: true, activity: Some(activity), unchanged: Some(true), superseded: None });
         }
+        eprintln!("read CHANGED {key}: sig={sig:?} cached={cached_sig:?} busy={}", activity.busy);
         let t = adapter.read_transcript().await?;
         if !sig.is_empty() { self.sig.lock().insert(key, sig); }
         Ok(ReadOut { messages: t.messages, has_more_older: t.has_more_older, task, url, showing: true, activity: Some(activity), unchanged: None, superseded: None })

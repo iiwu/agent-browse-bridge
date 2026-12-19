@@ -103,7 +103,9 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     }
     if (method == Method::GET || method == Method::HEAD) && (path == "/" || path == "/index.html" || path == "/favicon.ico") {
         match std::fs::read(deps.public_dir.join("index.html")) {
-            Ok(html) => return Ok(tresp(StatusCode::OK, "text/html; charset=utf-8", String::from_utf8_lossy(&html).into_owned())),
+            // Never let the browser cache the console page: a self-update swaps this file, and a cached copy keeps
+            // serving the previous version's JS (seen on a peer: exe 0.3.9, page 0.3.7, "waiting for reply" forever).
+            Ok(html) => return Ok(Response::builder().status(StatusCode::OK).header("content-type", "text/html; charset=utf-8").header("cache-control", "no-store, max-age=0").body(Full::new(Bytes::from(html))).unwrap().map(|b| b.boxed())),
             Err(_) => return Ok(eresp(StatusCode::NOT_FOUND, "index.html missing")),
         }
     }
