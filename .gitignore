@@ -30,3 +30,7 @@ scripts/*.exe
 
 # federation state: node id + pair tokens (secrets)
 .runtime/
+
+# supervisor update bookkeeping
+scripts/agent-bridge.update-result
+scripts/agent-bridge.assets-error

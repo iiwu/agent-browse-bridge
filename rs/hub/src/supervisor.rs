@@ -58,6 +58,8 @@ pub fn run_supervisor() {
     if REEXEC.load(Ordering::SeqCst) {
         // Release the lock FIRST (the child must be able to bind it), then start the new build and leave.
         // The hub is left running: the new supervisor finds it on the health check and adopts it.
+        // Give the freshly restarted hub time to bind its port before the new supervisor comes up to adopt it.
+        for _ in 0..40 { if healthy(sup.port) { break; } thread::sleep(Duration::from_millis(250)); }
         drop(listener);
         thread::sleep(Duration::from_millis(300));
         if let Ok(exe) = env::current_exe() {
@@ -221,7 +223,18 @@ impl Supervisor {
         true
     }
 
+    /// GET /api/health on our port answers ok.
+    fn hub_healthy(&self) -> bool {
+        healthy(self.port)
+    }
     fn start(&self, child: &mut Option<Child>, started_at: &mut Instant) {
+        // A hub that already answers on the port (left running by a supervisor that handed over, or started by hand)
+        // is adopted, not duplicated: spawning another would just crash on the bind and count as "crashes".
+        if self.hub_healthy() {
+            self.log(&format!("adopted a running hub on port {}", self.port));
+            *child = None;
+            return;
+        }
         let log = self.hub_log();
         let what = hub_command().map(|c| format!("hub ({c})")).unwrap_or_else(|| "hub (--hub)".into());
         self.log(&format!("started {what} -> logs/{}", format!("hub-{}.log", date_today())));
