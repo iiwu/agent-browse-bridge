@@ -5,6 +5,19 @@
           if (!log) return JSON.stringify({ messages: [], error: 'transcript not found' });
           const ACTIONS = new Set(['React', 'Reply', 'More options', 'Copy response', 'Copy', 'Edit', 'Retry', 'Stop generating', 'Stop']);
           const __all = [...log.children];
+          // muse virtualises the thread: only rows near the viewport get a real bubble; the rest keep a screen-reader
+          // surrogate with the RAW text (markdown unrendered). Walk the rows so each one renders before we read it.
+          const __needRender = __all.some((k) => k.getAttribute('data-message-role') === 'assistant' && !k.querySelector('[class*="hatch-chat-groupable-bubble"]') && k.querySelector('[data-message-accessibility-surrogate]'));
+          if (__needRender) {
+            const scroller = (() => { let e = log; while (e && e !== document.body) { const o = getComputedStyle(e).overflowY; if (o === 'auto' || o === 'scroll') return e; e = e.parentElement; } return document.scrollingElement; })();
+            const rows = __all.filter((k) => k.getAttribute('data-message-role') === 'assistant' || k.getAttribute('data-message-role') === 'user');
+            for (const r of rows) {
+              if (r.querySelector('[class*="hatch-chat-groupable-bubble"]')) continue;
+              r.scrollIntoView({ block: 'center' });
+              for (let w = 0; w < 25 && !r.querySelector('[class*="hatch-chat-groupable-bubble"]'); w++) await new Promise((res) => setTimeout(res, 40));
+            }
+            if (scroller) scroller.scrollTop = scroller.scrollHeight;
+          }
           const __hasRoles = __all.some((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant');
           let time = ''; const msgs = [];
           for (const el of __all) {
