@@ -144,6 +144,21 @@ impl Updater {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    /// The CI packs with PowerShell's Compress-Archive, whose entry names use backslashes ("page\\muse\\x.js").
+    /// Point AB_ZIP at a downloaded Release zip to prove the real layout yields >= 25 assets (skipped otherwise).
+    #[test]
+    fn release_zip_assets_are_found() {
+        let Ok(path) = std::env::var("AB_ZIP") else { eprintln!("AB_ZIP not set: skipped"); return };
+        let bytes = std::fs::read(&path).expect("read zip");
+        let u = super::Updater::new();
+        let n = u.stage_assets(&bytes).expect("stage");
+        let _ = std::fs::remove_dir_all(u.exe.with_extension("assets"));
+        assert!(n >= 25, "only {n} assets from {path}");
+    }
+}
+
 /// GET with the token only when one is configured (an empty `Authorization: Bearer ` header is rejected as 401).
 fn get_authed(client: &reqwest::Client, url: &str, token: &str, accept: Option<&str>) -> reqwest::RequestBuilder {
     let rb = client.get(url).header("User-Agent", "agent-bridge");
@@ -183,7 +198,10 @@ impl Updater {
         for i in 0..archive.len() {
             let mut f = archive.by_index(i).map_err(|e| anyhow!("zip: {e}"))?;
             let name = f.name().to_string();
-            let rel = if name.starts_with("page/") || name.starts_with("public/") { name.clone() } else { continue };
+            // PowerShell's Compress-Archive (the CI packer) writes entry names with BACKSLASHES; Python normalises
+            // them, the Rust zip crate does not — "page/" never matched and no asset was ever staged.
+            let norm = name.replace('\\', "/");
+            let rel = if norm.starts_with("page/") || norm.starts_with("public/") { norm } else { continue };
             if rel.contains("..") || rel.ends_with('/') { continue; }
             let out = dir.join(&rel);
             if let Some(p) = out.parent() { std::fs::create_dir_all(p)?; }
