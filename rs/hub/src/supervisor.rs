@@ -354,8 +354,13 @@ pub fn apply_update_helper(pid: u32) {
         log(&format!("gave up: {last}"));
     } else {
         let _ = std::fs::remove_file(&old); let _ = std::fs::remove_file(&marker);
-        if let Err(e) = sync_assets(&exe) { let _ = std::fs::write(exe.with_extension("assets-error"), format!("{e}\n")); }
-        let _ = std::fs::write(&result, format!("ok {version}\n"));
+        // Report what was synced in the result line so a peer's state can be read from here (status.version.applyError).
+        let assets = exe.with_extension("assets");
+        let staged = if assets.is_dir() { std::fs::read_dir(&assets).map(|d| d.flatten().count()).unwrap_or(0) } else { usize::MAX };
+        let sync = sync_assets(&exe);
+        let sync_s = match &sync { Ok(()) => "ok".to_string(), Err(e) => format!("ERR {e}") };
+        if let Err(e) = sync { let _ = std::fs::write(exe.with_extension("assets-error"), format!("{e}\n")); }
+        let _ = std::fs::write(&result, format!("ok {version} | assets staged={} sync={sync_s} root={}\n", if staged == usize::MAX { "none".into() } else { staged.to_string() }, root.display()));
         log(&format!("updated to {version}"));
     }
     // 3. start the supervisor from the NEW exe (it adopts a running hub or starts one)

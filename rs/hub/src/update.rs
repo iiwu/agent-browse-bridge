@@ -36,7 +36,8 @@ impl Updater {
     fn apply_error(&self) -> Option<String> {
         let t = std::fs::read_to_string(self.exe.with_extension("update-result")).ok()?;
         let t = t.trim();
-        if let Some(e) = t.strip_prefix("error ") { Some(format!("supervisor could not apply the update: {e}")) } else { None }
+        // The whole verdict (version, assets staged/synced, root) is useful when a peer's page did not update.
+        if let Some(e) = t.strip_prefix("error ") { Some(format!("supervisor could not apply the update: {e}")) } else { Some(t.to_string()) }
     }
     pub fn new() -> Arc<Self> {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-bridge.exe"));
@@ -51,9 +52,9 @@ impl Updater {
             "latest": s.latest,
             "newer": newer,
             "checking": s.checking,
-            "error": s.error.clone().or_else(|| self.apply_error()),
+            "error": s.error.clone().or_else(|| self.apply_error().filter(|t| t.starts_with("supervisor could not"))),
             // What the supervisor did with the last install (a failed swap is otherwise invisible from here).
-            "applyError": self.apply_error(),
+            "applied": self.apply_error(),
             "checkedAt": s.checked_at,
             "installing": s.installing,
             "repo": format!("https://github.com/{REPO}"),
