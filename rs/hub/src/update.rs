@@ -189,6 +189,7 @@ impl Updater {
             let mut buf = Vec::with_capacity(f.size() as usize);
             f.read_to_end(&mut buf)?;
             std::fs::write(&out, &buf)?;
+            n += 1;
         }
         Ok(n)
     }
