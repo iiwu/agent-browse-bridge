@@ -21,10 +21,15 @@
       if (!p) continue;
       // Delivery captions under a user bubble ("Still sending", "Sent", "Failed") are status, not message text.
       if (p.closest('.text-caption-1')) continue;
-      if (p.closest('.sr-only')) sr += n.nodeValue; else vis += n.nodeValue;
+      // A newline the user typed (Shift+Enter) lives in a `whitespace-pre-wrap` node and must survive; everything
+      // else (indentation between tags, block gaps) is collapsed as before.
+      const keepNl = !!p.closest('.whitespace-pre-wrap, pre');
+      const v = keepNl ? n.nodeValue.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n') : n.nodeValue.replace(/\s+/g, ' ');
+      if (p.closest('.sr-only')) sr += v; else vis += v;
     }
     const clean = (x) => x.replace(/\s+/g, ' ').trim();
-    return clean(vis) || clean(sr).replace(/(Assistant|User) message: /g, '');
+    const cleanKeepNl = (x) => x.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return cleanKeepNl(vis) || clean(sr).replace(/(Assistant|User) message: /g, '');
   };
   const bubbleText = (group) => {
     const clone = group.cloneNode(true);
