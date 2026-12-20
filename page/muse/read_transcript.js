@@ -1,22 +1,40 @@
 (async () => {
           {{=CHOICES}}
           {{=RICH}}
-          const log = document.querySelector('[role=log]');
+          // Right after a navigation the thread is still loading (muse takes ~2 s to mount the log and its rows):
+          // wait up to ~5 s for the log AND at least one message row, so a loading page is never read as "empty".
+          let log = null;
+          for (let w = 0; w < 50; w++) { log = document.querySelector('[role=log]'); if (log && log.querySelector('[data-message-role]')) break; await new Promise((res) => setTimeout(res, 100)); }
           if (!log) return JSON.stringify({ messages: [], error: 'transcript not found' });
           const ACTIONS = new Set(['React', 'Reply', 'More options', 'Copy response', 'Copy', 'Edit', 'Retry', 'Stop generating', 'Stop']);
           const __all = [...log.children];
-          // muse virtualises the thread: only rows near the viewport get a real bubble; the rest keep a screen-reader
-          // surrogate with the RAW text (markdown unrendered). Walk the rows so each one renders before we read it.
-          const __needRender = __all.some((k) => k.getAttribute('data-message-role') === 'assistant' && !k.querySelector('[class*="hatch-chat-groupable-bubble"]') && k.querySelector('[data-message-accessibility-surrogate]'));
-          if (__needRender) {
+          // muse keeps a strict virtual window (~8 bubbles mounted at a time; scrolling away unmounts them). So we
+          // cannot "render everything then read": visit each row ONCE ever, and at the moment it is mounted capture its
+          // rendered HTML into a page-side cache keyed by message id. Reads use the cache and fall back to the sr-only
+          // raw text for rows never captured. Survives in-SPA navigation; a reload starts it over.
+          const bubbleOf = (k) => k.querySelector('[class*="hatch-chat-groupable-bubble"]');
+          const idOf = (k) => k.getAttribute('data-message-id') || '';
+          const isMsg = (k) => k.getAttribute('data-message-role') === 'assistant' || k.getAttribute('data-message-role') === 'user';
+          if (!window.__abHtml) window.__abHtml = new Map();
+          const htmlCache = window.__abHtml;
+          const capture = (k) => {
+            const b = bubbleOf(k); if (!b) return false;
+            const tmp = document.createElement('div'); tmp.innerHTML = b.innerHTML; tmp.querySelectorAll('.sr-only').forEach((x) => x.remove());
+            htmlCache.set(idOf(k), tmp.innerHTML); return true;
+          };
+          for (const k of __all) if (isMsg(k) && idOf(k) && !htmlCache.has(idOf(k))) capture(k);
+          const todo = __all.filter((k) => isMsg(k) && idOf(k) && !htmlCache.has(idOf(k))).reverse();
+          if (todo.length) {
             const scroller = (() => { let e = log; while (e && e !== document.body) { const o = getComputedStyle(e).overflowY; if (o === 'auto' || o === 'scroll') return e; e = e.parentElement; } return document.scrollingElement; })();
-            const rows = __all.filter((k) => k.getAttribute('data-message-role') === 'assistant' || k.getAttribute('data-message-role') === 'user');
-            for (const r of rows) {
-              if (r.querySelector('[class*="hatch-chat-groupable-bubble"]')) continue;
+            const where = scroller ? scroller.scrollTop : null;
+            const deadline = Date.now() + 1500;
+            for (const r of todo) {
+              if (Date.now() > deadline) break;
               r.scrollIntoView({ block: 'center' });
-              for (let w = 0; w < 25 && !r.querySelector('[class*="hatch-chat-groupable-bubble"]'); w++) await new Promise((res) => setTimeout(res, 40));
+              for (let w = 0; w < 12 && !bubbleOf(r); w++) await new Promise((res) => setTimeout(res, 40));
+              capture(r);
             }
-            if (scroller) scroller.scrollTop = scroller.scrollHeight;
+            if (scroller) scroller.scrollTop = where !== null ? where : scroller.scrollHeight;
           }
           const __hasRoles = __all.some((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant');
           let time = ''; const msgs = [];
@@ -35,7 +53,7 @@
             // Rendered markdown (assistant replies): keep it as sanitized HTML so the console shows the formatting;
             // the plain-text copy then keeps paragraph and list breaks instead of one run-on line.
             let html = '';
-            if (!user) { const root = richRoot(el.querySelector('[class*="hatch-chat-groupable-bubble"]')); if (root) { const tmp = document.createElement('div'); tmp.innerHTML = root.innerHTML; html = sanitize(tmp); text = htmlToText(html); } }
+            if (!user) { const cached = el.getAttribute('data-message-id') ? htmlCache.get(el.getAttribute('data-message-id')) : null; const root = cached ? (() => { const d = document.createElement('div'); d.innerHTML = cached; return richRoot(d) || d.firstElementChild; })() : richRoot(el.querySelector('[class*="hatch-chat-groupable-bubble"]')); if (root) { const tmp = document.createElement('div'); tmp.innerHTML = root.innerHTML; html = sanitize(tmp); text = htmlToText(html); } }
             // Choices the agent offered at the end of this reply: still open, or already answered (selected).
             const info = el.getAttribute('data-message-role') === 'assistant' ? choiceInfo(el) : null;
             const approval = info && info.messageId ? { messageId: info.messageId, summary: text.slice(0, 1500), options: info.options, selected: info.selected, kind: 'choice', yesOption: info.options[0], noOption: info.options[info.options.length - 1] } : undefined;

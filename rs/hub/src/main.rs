@@ -65,10 +65,14 @@ async fn run() -> Result<()> {
     // Relay client.
     let relay = cfg.relay.clone().unwrap_or_else(|| "http://127.0.0.1:19988".into());
     let token = cfg.relay_token.clone().or_else(|| std::fs::read_to_string(dirs_home().join(".local").join("share").join("browse").join("relay-token")).ok().map(|s| s.trim().to_string())).unwrap_or_default();
-    let browse = Arc::new(browse::Browse::new(relay, token, cfg.browse_cli.clone(), true, log.clone()));
+    // Event bus first: the relay client reports every call to it (the console's 调用记录 pane).
+    let bus = Arc::new(hub::Bus::default());
+    let bus_t = bus.clone();
+    let browse = Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(Arc::new(move |tool: &str, ms: u64, ok: bool, err: Option<&str>| {
+        bus_t.trace(serde_json::json!({ "ts": hub::Bus::now(), "tool": tool, "ms": ms, "ok": ok, "error": err }));
+    }))));
 
     // Adapters: one per `tabs` entry in config.yaml (hark, muse, site@browser …).
-    let bus = Arc::new(hub::Bus::default());
     // Adapter diagnostics go to the hub log AND the console's log pane (they used to be file-only, which made a
     // failure on a peer machine impossible to read from here).
     let bus_for_log = bus.clone();

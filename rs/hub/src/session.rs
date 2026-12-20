@@ -149,27 +149,35 @@ impl Sessions {
         self.hub.with_site(&r.site, |a| async move {
             let cur = *self.open_seq.lock().get(&r.site).unwrap_or(&0);
             if cur != my { return Ok(()); }
-            a.open_task(&t2).await?;
-            let url = a.current_task().await.ok().flatten().and_then(|t| t.url).or(t2.url.clone()).unwrap_or_default();
-            let mut c = self.task_cache.lock();
-            if let Some((_, tasks)) = c.get_mut(&r.site) { if let Some(x) = tasks.iter_mut().find(|t| t.name == t2.name) { x.url = t2.url.clone().or(Some(url)); } }
-            Ok(())
+            a.open_task(&t2).await
         }, None).await?;
         let cur = *self.open_seq.lock().get(&r.site).unwrap_or(&0);
         if cur != my { let url = task.url.clone().unwrap_or_default(); return Ok(ReadOut { messages: vec![], has_more_older: true, task, url, showing: false, activity: None, unchanged: None, superseded: Some(true) }); }
-        self.read(r).await
+        // After a navigation the page is fresh: drop the cached signature so the read below is a real one (a stale
+        // signature from the previous visit would answer "unchanged" with no messages).
+        self.sig.lock().remove(&format!("{}:{}", r.site, task.name));
+        // read() probes the page once (url/activity/signature) and reads the transcript. The URL it reports is where
+        // open_task navigated — remember it so a later open by name skips the task listing.
+        let out = self.read(r).await?;
+        if out.showing && !out.url.is_empty() {
+            let mut c = self.task_cache.lock();
+            if let Some((_, tasks)) = c.get_mut(&r.site) { if let Some(x) = tasks.iter_mut().find(|t| t.name == task.name) { x.url = Some(out.url.clone()); } }
+        }
+        Ok(out)
     }
 
     /// Read the transcript the tab currently shows. `showing=false` means the tab is on another task right now.
     /// Deliberately not under the site lock.
     pub async fn read(&self, r: &TaskRef) -> Result<ReadOut> {
         let (task, adapter) = self.resolve(r).await?;
-        let url = adapter.current_task().await.ok().flatten().and_then(|t| t.url).or(task.url.clone()).unwrap_or_default();
-        let showing = adapter.shows_task(&task).await.unwrap_or(false);
+        // One page round trip for url/activity/signature (was 4-5).
+        let p = adapter.probe().await?;
+        let url = p.task.as_ref().and_then(|t| t.url.clone()).or(task.url.clone()).unwrap_or_default();
+        let showing = adapter.shows_task_with(&url, &task).await.unwrap_or(false);
         if !showing { return Ok(ReadOut { messages: vec![], has_more_older: true, task, url, showing: false, activity: None, unchanged: None, superseded: None }); }
-        let activity = adapter.activity().await.unwrap_or_default();
+        let activity = p.activity;
         let key = format!("{}:{}", r.site, task.name);
-        let sig = adapter.signature().await.unwrap_or_default();
+        let sig = p.signature;
         let cached_sig = self.sig.lock().get(&key).cloned();
         if !r.full.unwrap_or(false) && !sig.is_empty() && cached_sig.as_deref() == Some(sig.as_str()) && !activity.busy {
             eprintln!("read unchanged {key}: sig={sig:?}");

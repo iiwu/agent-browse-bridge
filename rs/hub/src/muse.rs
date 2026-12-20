@@ -2,6 +2,7 @@
 use crate::adapter::{AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
 use crate::browse::{ref_of, ref_of_re, tab_hung, wait_composer};
 use crate::types::*;
+use crate::adapter::Probe;
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -366,13 +367,18 @@ impl SiteAdapter for MuseAdapter {
             return Ok(());
         }
         if let Some(u) = &task.url {
-            if *u != self.base().url().await? { self.ctx.browse.navigate(&self.ctx.tab_id, u).await?; }
-            self.wait_composer().await?;
+            // Navigate only when we are not already there; then wait for the URL to contain the target thread id
+            // (cheap poll; NOT a composer wait — read_transcript polls each row itself and the console reads right after).
+            let want_id = u.rsplit('/').next().unwrap_or("").split('?').next().unwrap_or("").to_string();
+            if !self.base().url().await?.contains(&want_id) { self.ctx.browse.navigate(&self.ctx.tab_id, u).await?; }
+            let landed = self.base().wait_for(|| async { Ok(self.base().url().await?.contains(&want_id)) }, 15_000, true).await?;
+            if !landed { let at = self.base().url().await.unwrap_or_default(); (self.ctx.log)(format!("open_task: navigation did not land (want {want_id}, at {at})")); }
             // Do not wait for the transcript here: a slow hydration used to trigger a full reload (up to 26 s) that
             // held the per-site lock and made rapid task switches queue behind it. The console reads right after.
             self.thread_urls.lock().insert(task.name.clone(), u.clone());
             return Ok(());
         }
+        let before = self.base().url().await.unwrap_or_default();
         let o = self.panel_outline().await?;
         let r = self.side_chat_ref(&o, &task.name);
         let (b, i, _) = self.name_parts(&task.name);
@@ -391,7 +397,9 @@ impl SiteAdapter for MuseAdapter {
             (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
             bail!("muse: side chat \"{}\" not found", task.name);
         }
-        self.base().wait_for(|| async { Ok(self.base().url().await?.contains("/thread/")) }, 15_000, false).await?;
+        // Wait for the URL to CHANGE to a thread — not merely to contain /thread/ (it already did: we were on
+        // another thread), which returned at once and cached the OLD thread's URL under this task's name.
+        self.base().wait_for(|| async { let u = self.base().url().await?; Ok(u.contains("/thread/") && u != before) }, 15_000, false).await?;
         let url = self.base().url().await?;
         self.thread_urls.lock().insert(task.name.clone(), url);
         self.wait_composer().await?;
@@ -438,6 +446,22 @@ impl SiteAdapter for MuseAdapter {
         })
     }
 
+    /// One eval instead of five (url, thread name, activity, signature — see page/muse/probe.js).
+    async fn probe(&self) -> Result<Probe> {
+        let js = self.base().page("probe", &[("CHOICES", (*self.choices()?).clone())])?;
+        let raw = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        let parsed: Value = raw.as_str().map(|s| serde_json::from_str(s).unwrap_or(Value::Null)).unwrap_or(raw);
+        let url = parsed["url"].as_str().unwrap_or("").to_string();
+        let a: ActivityRaw = serde_json::from_value(parsed["activity"].clone())?;
+        let task = if url.contains("/thread/") {
+            let name = parsed["thread"].as_str().unwrap_or("").trim().to_string();
+            // The active row is not always marked; fall back to the cached name for this URL, else the URL.
+            let name = if name.is_empty() { self.thread_urls.lock().iter().find(|(_, u)| **u == url).map(|(n, _)| n.clone()).unwrap_or_else(|| url.clone()) } else { name };
+            Some(Task { id: name.clone(), name, kind: TaskKind::Side, url: Some(url) })
+        } else if url == HOME { Some(Task { id: "main".into(), name: "Main chat".into(), kind: TaskKind::Main, url: Some(HOME.into()) }) } else { None };
+        Ok(Probe { task, activity: Activity { text: a.text, busy: a.busy, blocked: if a.blocked.is_empty() { None } else { Some(a.blocked) }, awaiting: if a.awaiting == "choice" || a.awaiting == "approval" { Some(a.awaiting) } else { None } }, signature: parsed["sig"].as_str().unwrap_or("").to_string() })
+    }
+
     async fn signature(&self) -> Result<String> {
         Ok(self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return ''; const all = [...log.children]; const hasRoles = all.some((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant'); const rows = all.filter((k) => { if (/text-center/.test(k.className || '')) return false; const tid = k.getAttribute('data-testid') || ''; if (tid === 'hatch-chat-typing-indicator' || tid === 'chat-pagination-spinner-slot') return false; const r = k.getAttribute('data-message-role'); return hasRoles ? (r === 'user' || r === 'assistant') : true; }); const h = (str) => { let x = 2166136261; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; } return x.toString(36); }; const tail = rows.slice(-3).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim()).join(String.fromCharCode(1)); const last = rows[rows.length - 1]; return rows.length + '|' + h(tail) + '|' + (last ? (last.getAttribute('data-message-id') || '') : ''); })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default())
     }
@@ -472,7 +496,11 @@ impl SiteAdapter for MuseAdapter {
 
     async fn shows_task(&self, task: &Task) -> Result<bool> {
         let url = self.base().url().await?;
-        if let Some(u) = &task.url { return Ok(url == *u); }
+        self.shows_task_with(&url, task).await
+    }
+    /// No page round trip: the URL came from probe().
+    async fn shows_task_with(&self, url: &str, task: &Task) -> Result<bool> {
+        if let Some(u) = &task.url { return Ok(url == u); }
         Ok(match task.kind { TaskKind::Main => url == HOME, _ => url.contains("/thread/") })
     }
 

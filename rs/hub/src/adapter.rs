@@ -18,6 +18,14 @@ pub struct AdapterContext {
     pub log: Arc<dyn Fn(String) + Send + Sync>,
 }
 
+/// One round trip of what the console polls (see SiteAdapter::probe).
+#[derive(Debug, Clone, Default)]
+pub struct Probe {
+    pub task: Option<Task>,
+    pub activity: Activity,
+    pub signature: String,
+}
+
 #[async_trait::async_trait]
 pub trait SiteAdapter: Send + Sync {
     fn site(&self) -> &SiteId;
@@ -37,10 +45,20 @@ pub trait SiteAdapter: Send + Sync {
     /// Counts and the text after `user_text` (what the tracker reads).
     async fn read_state(&self, user_text: &str) -> Result<PageState>;
     async fn signature(&self) -> Result<String>;
+
+    /// Everything a poll of the showing task needs, in ONE page round trip: current URL/thread name, the activity
+    /// chip, the transcript signature. Adapters with expensive round trips override this; the default composes
+    /// the four calls (correct, just slower). Each relay eval costs ~60 ms regardless of what it does, so a warm
+    /// read went from 5 evals to 1.
+    async fn probe(&self) -> Result<Probe> {
+        Ok(Probe { task: self.current_task().await?, activity: self.activity().await?, signature: self.signature().await? })
+    }
     async fn read_transcript(&self) -> Result<Transcript>;
     /// Scroll the page's transcript to the top to trigger older-history loading, then wait for it.
     async fn load_older(&self) -> Result<()>;
     async fn shows_task(&self, task: &Task) -> Result<bool>;
+    /// `shows_task` when the current URL is already known (from `probe`): no extra page round trip.
+    async fn shows_task_with(&self, _url: &str, task: &Task) -> Result<bool> { self.shows_task(task).await }
     async fn download_attachment(&self, task: &Task, attachment_name: &str) -> Result<DownloadedFile>;
     /// Put local files into the composer; the next send("") submits them.
     async fn upload_files(&self, task: &Task, paths: &[String]) -> Result<()>;
@@ -112,7 +130,7 @@ impl<'a> Base<'a> {
             if pred().await.unwrap_or(false) {
                 return Ok(true);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;   // was 1500 before the FIRST check too: a ready page still cost 1.5 s per wait
         }
         if soft {
             return Ok(false);

@@ -1139,7 +1139,10 @@
     if (document.visibilityState !== 'visible') return;
     if (!selected || !document.querySelector('#tab-debug.active')) return;
     // A remote site costs a round trip to the peer hub on every poll; 8 s when idle, 3 s while a reply is awaited.
-    const every = awaiting.has(chatKeyOf(selected)) ? 3000 : (nodeOf(selected.site) ? 8000 : 5000);
+    // Adaptive: a reply being awaited or the page generating -> 3 s; otherwise idle pages need far fewer polls
+    // (local 12 s, remote 20 s — each one is a round trip through the peer hub too).
+    const busy = !!tx.activity?.busy || tx.activity?.awaiting;
+    const every = (awaiting.has(chatKeyOf(selected)) || busy) ? 3000 : (nodeOf(selected.site) ? 20000 : 12000);
     if (Date.now() - lastPoll >= every) { lastPoll = Date.now(); readTx(); }
   }, 1000);
 

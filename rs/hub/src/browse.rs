@@ -72,6 +72,11 @@ pub struct Browse {
 
 impl Browse {
     pub fn new(relay: String, token: String, cli: Option<String>, auto_start: bool, log: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        Self::with_trace(relay, token, cli, auto_start, log, None)
+    }
+
+    /// `trace`: called after every relay call with (tool, ms, ok, error) — the console's 调用记录 pane.
+    pub fn with_trace(relay: String, token: String, cli: Option<String>, auto_start: bool, log: Arc<dyn Fn(String) + Send + Sync>, trace: Option<Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync>>) -> Self {
         let cli = cli.or_else(|| {
             let local = dirs_home().join(".local").join("bin").join(if cfg!(windows) { "browse.exe" } else { "browse" });
             local.exists().then_some(local.to_string_lossy().into_owned()).or_else(|| std::env::var("BROWSE_CLI").ok()).or_else(|| Some("browse".into()))
@@ -88,7 +93,7 @@ impl Browse {
             stuck_since: Arc::default(),
             starting: Arc::default(),
             starting_at: Arc::default(),
-            on_call: None,
+            on_call: trace,
             on_relay_up: None,
             log,
         }
