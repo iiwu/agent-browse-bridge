@@ -92,11 +92,12 @@
   .row .att { min-width:0; }
   .col .hd, .listhead { flex:none; height:48px; padding:0 16px; display:flex; gap:9px; align-items:center; }
   .listhead.nodes { padding:0 8px 0 10px; gap:4px; }
-  .ntab { height:30px; padding:0 10px 0 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--mut); font:inherit; font-size:12.5px; display:flex; align-items:center; gap:6px; cursor:pointer; white-space:nowrap; }
+  .ntab { height:30px; padding:0 10px 0 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--mut); font:inherit; font-size:12.5px; font-weight:500; display:flex; align-items:center; gap:6px; cursor:pointer; white-space:nowrap; }
   .ntab:hover { background:color-mix(in srgb,var(--panel2) 70%,transparent); color:inherit; }
-  .ntab[aria-selected="true"] { color:inherit; border-color:var(--line); background:var(--panel2); }
-  .ntab .nico { width:18px; height:18px; border-radius:5px; display:grid; place-items:center; background:var(--panel); border:1px solid var(--line); }
-  .ntab .nico svg { width:12px; height:12px; }
+  /* Selected node: same language as a selected task (--sel fill + accent), as an underline since the bar is horizontal. */
+  .ntab[aria-selected="true"] { color:var(--fg); border-color:var(--line); background:var(--sel); box-shadow:inset 0 -2px 0 var(--acc); font-weight:600; }
+  .ntab[aria-selected="true"] .nico { border-color:var(--acc); color:var(--acc); background:color-mix(in srgb,var(--acc) 10%,var(--panel)); }
+  .ntab[aria-selected="true"] .cnt { color:var(--acc); }
   .ntab.remote[aria-selected="true"] .nico { border-color:var(--acc); }
   .ntab .cnt { font-size:11px; color:var(--cap); font-variant-numeric:tabular-nums; }
   .ntab.off .nico { opacity:.5; }
