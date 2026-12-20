@@ -321,7 +321,9 @@ impl Browse {
     }
 
     pub async fn navigate(&self, tab: &str, url: &str) -> Result<Value> {
-        self.call("navigate", json!({"tab":tab,"url":url}), 120_000).await
+        let r = self.call("navigate", json!({"tab":tab,"url":url}), 120_000).await;
+        match &r { Ok(v) => eprintln!("navigate -> {}: {}", &url[..url.len().min(50)], v), Err(e) => eprintln!("navigate -> {}: ERR {e}", &url[..url.len().min(50)]) }
+        r
     }
 
     pub async fn reload(&self, tab: &str) -> Result<Value> {

@@ -110,17 +110,26 @@ pub async fn wait_reply(
 ) -> Result<(String, bool, u64, bool)> {
     let t0 = std::time::Instant::now();
     let (mut quiet, mut last_len, mut last, mut saw_user) = (0u32, -1i64, String::new(), false);
+    let mut was_busy = false; // the page signalled "generating" at least once: its going quiet is a real completion signal
+    let mut first = true; // send() already confirmed our message is on the page: the first poll comes right away
     while t0.elapsed().as_millis() < u128::from(opts.timeout_ms) {
-        tokio::time::sleep(Duration::from_millis(opts.poll_ms)).await;
+        // send() already confirmed our message is on the page; poll right away (the first quiet sample comes
+        // poll_ms later, so this only removes one dead interval at the start of every ask).
+        tokio::time::sleep(Duration::from_millis(if first { 300 } else { opts.poll_ms })).await;
+        first = false;
         let s = match adapter.read_state(user_text).await { Ok(s) => s, Err(_) => continue };
         if !on_tick(&s) { return Ok((s.after_user.clone(), false, t0.elapsed().as_millis() as u64, true)); }
         if !saw_user && s.saw_user { saw_user = true; }
         if !s.after_user.is_empty() { last = s.after_user.clone(); }
         let stable = s.len as i64 == last_len;
         last_len = s.len as i64;
+        if s.busy { was_busy = true; }
         if saw_user && !s.after_user.is_empty() && !s.busy && stable {
+            // A page that was generating and then went idle is done — one quiet poll suffices. Without that signal
+            // (instant reply) keep the conservative quiet_polls.
+            let need = if was_busy { 1 } else { opts.quiet_polls };
             quiet += 1;
-            if quiet >= opts.quiet_polls { return Ok((s.after_user.clone(), false, t0.elapsed().as_millis() as u64, false)); }
+            if quiet >= need { return Ok((s.after_user.clone(), false, t0.elapsed().as_millis() as u64, false)); }
         } else {
             quiet = 0;
         }

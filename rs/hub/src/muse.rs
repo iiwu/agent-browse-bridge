@@ -378,31 +378,43 @@ impl SiteAdapter for MuseAdapter {
             self.thread_urls.lock().insert(task.name.clone(), u.clone());
             return Ok(());
         }
-        let before = self.base().url().await.unwrap_or_default();
-        let o = self.panel_outline().await?;
-        let r = self.side_chat_ref(&o, &task.name);
-        let (b, i, _) = self.name_parts(&task.name);
-        let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i}).to_string())])?;
-        // The page script is a one-shot; right after ensure_ready() (which may have reloaded) the sidebar rows can still
-        // be hydrating with an empty [title]. Retry for ~3 s before giving up (a peer hit this on every open).
-        let mut opened = Value::Null;
-        for attempt in 0..8 {
-            opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
-            if opened.as_str() == Some("ok") { break; }
-            if attempt < 7 { tokio::time::sleep(std::time::Duration::from_millis(400)).await; }
+        // Open by clicking the sidebar row. The synthetic click is reliable on a settled page (8/8 by hand) but the
+        // hub clicks right after ensure_ready/panel_outline, while the sidebar may still be hydrating: the click can
+        // land on a stale element and muse ignores it. So: click, wait up to 3 s for the URL to change to a thread,
+        // and verify the ACTIVE row carries this task's name — else click again (3 attempts).
+        let base = self.name_parts(&task.name).0;
+        // Already showing this thread? Then there is nothing to click (and the loop below would wait 3×3 s on a
+        // URL that rightly never changes).
+        if let Some(active) = self.current_thread_name().await.ok().flatten() { if self.name_parts(&active).0 == base || active == task.name { let u = self.base().url().await?; if u.contains("/thread/") { self.thread_urls.lock().insert(task.name.clone(), u); return Ok(()); } } }
+        let mut url = String::new();
+        for attempt in 0..3 {
+            let before = self.base().url().await.unwrap_or_default();
+            let o = self.panel_outline().await?;
+            let r = self.side_chat_ref(&o, &task.name);
+            let (b, i, _) = self.name_parts(&task.name);
+            let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i}).to_string())])?;
+            let mut opened = Value::Null;
+            for k in 0..8 {
+                opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+                if opened.as_str() == Some("ok") { break; }
+                if k < 7 { tokio::time::sleep(std::time::Duration::from_millis(400)).await; }
+            }
+            if opened.as_str() != Some("ok") || r.is_none() {
+                let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
+                (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
+                bail!("muse: side chat \"{}\" not found", task.name);
+            }
+            self.base().wait_for(|| async { let u = self.base().url().await?; Ok(u.contains("/thread/") && u != before) }, 2_000, true).await?;
+            url = self.base().url().await?;
+            if !url.contains("/thread/") || url == before { (self.ctx.log)(format!("open by name: click ignored for \"{}\" (attempt {}), still at {}", task.name, attempt + 1, &url[..url.len().min(50)])); continue; }
+            // Verify we are on the RIGHT thread: the active sidebar row must carry this name.
+            let active = self.current_thread_name().await.unwrap_or_default();
+            let active_base = active.as_deref().map(|a| self.name_parts(a).0).unwrap_or_default();
+            if active_base == base || active.as_deref() == Some(task.name.as_str()) { break; }
+            (self.ctx.log)(format!("open by name: landed on \"{}\" instead of \"{}\" (attempt {}), retrying", active.unwrap_or_default(), task.name, attempt + 1));
         }
-        if opened.as_str() != Some("ok") || r.is_none() {
-            // Keep the diagnosis in the hub log: which lookup failed and what the DOM holds (site layout changes show up here).
-            let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
-            (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
-            bail!("muse: side chat \"{}\" not found", task.name);
-        }
-        // Wait for the URL to CHANGE to a thread — not merely to contain /thread/ (it already did: we were on
-        // another thread), which returned at once and cached the OLD thread's URL under this task's name.
-        self.base().wait_for(|| async { let u = self.base().url().await?; Ok(u.contains("/thread/") && u != before) }, 15_000, false).await?;
-        let url = self.base().url().await?;
+        if !url.contains("/thread/") { bail!("muse: could not open side chat \"{}\" (the sidebar click was ignored 3 times)", task.name); }
         self.thread_urls.lock().insert(task.name.clone(), url);
-        self.wait_composer().await?;
         Ok(())
     }
 
