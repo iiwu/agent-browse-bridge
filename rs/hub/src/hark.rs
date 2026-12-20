@@ -339,7 +339,7 @@ impl SiteAdapter for HarkAdapter {
         let msgs: Vec<RawMsg> = parsed.get("messages").cloned().map(|m| serde_json::from_value(m).unwrap_or_default()).unwrap_or_default();
         let messages = msgs.into_iter().map(|m| {
             let attachments = m.attachments.iter().map(|a| {
-                let mut at: Attachment = serde_json::from_value(a.clone()).unwrap_or(Attachment { name: String::new(), kind: "file".into(), href: None });
+                let mut at: Attachment = serde_json::from_value(a.clone()).unwrap_or(Attachment { name: String::new(), kind: "file".into(), href: None, thumb: None });
                 at.name = direct_links(&at.name);
                 at.href = at.href.map(|h| direct_links(&h));
                 at

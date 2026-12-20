@@ -83,6 +83,10 @@ pub struct Attachment {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
+    /// Data-URL thumbnail for images (the page draws it on a canvas: blob: and cookie-gated http: sources
+    /// cannot be loaded by the console directly).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

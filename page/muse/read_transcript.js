@@ -1,4 +1,4 @@
-(() => {
+(async () => {
           {{=CHOICES}}
           {{=RICH}}
           const log = document.querySelector('[role=log]');
@@ -34,8 +34,25 @@
             for (const c of el.querySelectorAll('[data-testid^="hatch-chat-file-card-"]')) { const t = c.querySelector('[title]'); push({ name: t ? t.getAttribute('title') : (c.textContent || '').trim().slice(-40), kind: 'card' }); }
             // User upload cards: button[aria-label="<name>, <kind>"].
             for (const b of el.querySelectorAll('button[aria-label]')) { const al = b.getAttribute('aria-label') || ''; const m = /^(.+),\s*\S+$/.exec(al); if (m && /hatch-chat-groupable-bubble/.test(b.className || '')) push({ name: m[1].trim(), kind: 'card' }); }
-            for (const img of el.querySelectorAll('img[src^="http"]')) push({ name: img.getAttribute('alt') || 'image', kind: 'image', href: img.getAttribute('src') });
-            msgs.push({ role: user ? 'user' : 'assistant', text, html, time, date: '', attachments, approval });
+            // Images: muse renders generated pictures as blob: URLs (page-local, useless outside the page) and hosted
+            // ones as http(s) (the console's <img> would fetch them without muse's cookies). Either way we ship a
+            // data: thumbnail drawn on a canvas, so the console always has pixels. Collected here, awaited below.
+            const imgs = [...el.querySelectorAll('img')].filter((im) => /^(blob:|https?:|data:)/.test(im.getAttribute('src') || '') && im.naturalWidth > 24);
+            const msg = { role: user ? 'user' : 'assistant', text, html, time, date: '', attachments, approval };
+            for (const im of imgs) push({ name: im.getAttribute('alt') || 'image', kind: 'image', href: im.getAttribute('src'), _img: im });
+            msgs.push(msg);
+          }
+          // blob:/http: images -> data: thumbnails (max 480 px wide). A failure leaves the original href in place.
+          for (const m of msgs) {
+            for (const a of (m.attachments || [])) {
+              if (a.kind !== 'image' || !a._img) continue;
+              try {
+                const im = a._img; const w = Math.min(480, im.naturalWidth); const h = Math.max(1, Math.round(w * im.naturalHeight / im.naturalWidth));
+                const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(im, 0, 0, w, h);
+                a.thumb = c.toDataURL('image/jpeg', 0.82);
+              } catch (e) { /* tainted canvas or decode failure: keep href */ }
+              delete a._img;
+            }
           }
           return JSON.stringify({ messages: msgs });
         })()

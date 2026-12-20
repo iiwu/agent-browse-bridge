@@ -964,7 +964,7 @@
     const s = document.createElement('span'); s.className = 'att';
     const icon = a.kind === 'image' ? '🖼 ' : '📄 ';
     const label = a.kind === 'image' && a.href ? '' : a.name;
-    if (a.kind === 'image' && a.href) { const img = document.createElement('img'); img.src = a.href; img.style.maxHeight = '160px'; img.style.borderRadius = '10px'; img.alt = a.name; s.appendChild(img); }
+    if (a.kind === 'image' && (a.thumb || a.href)) { const img = document.createElement('img'); img.src = a.thumb || a.href; img.loading = 'lazy'; img.style.maxHeight = '160px'; img.style.borderRadius = '10px'; img.alt = a.name; s.appendChild(img); }
     else if (a.kind === 'link' && a.href) {
       const mark = document.createElement('span'); mark.className = 'nm'; mark.textContent = '🔗'; mark.setAttribute('aria-hidden', 'true');
       const l = document.createElement('a'); l.className = 'url-link'; l.href = a.href; l.target = '_blank'; l.rel = 'noopener noreferrer'; l.textContent = a.href; l.title = a.href;
