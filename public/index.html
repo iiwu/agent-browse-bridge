@@ -564,10 +564,20 @@
   // (validity is checked in renderPeers once fedInfo has loaded; before that the stored value stands)
   const nodeOfSel = () => nodeSel === 'local' ? null : nodeSel;
   const onNode = (site) => (nodeOf(site) || 'local') === nodeSel;
+  // The last chat opened on each node is remembered; switching back to a node reopens it.
+  const lastChatKey = (id) => id === 'local' ? LS.chat : LS.chat + '@' + id;
   const setNodeSel = (id) => {
+    if (id === nodeSel) return;
+    // Leaving: remember what was open on the node we leave (if it was on that node).
+    if (selected && onNode(selected.site)) localStorage.setItem(lastChatKey(nodeSel), JSON.stringify(selected));
     nodeSel = id; localStorage.setItem('agent_bridge_node', id);
-    // A selected task that is not on the newly shown node: back to the overview.
-    if (selected && !onNode(selected.site)) showOverview(); else { renderNodeTabs(); renderTasks(); }
+    // Entering: reopen the node's last chat once its list has loaded; meanwhile show the overview.
+    let want = null; try { want = JSON.parse(localStorage.getItem(lastChatKey(id)) || 'null'); } catch { want = null; }
+    restoreTask = want && want.site && want.name && (id === 'local' ? !nodeOf(want.site) : nodeOf(want.site) === id) ? want : null;
+    showOverview();
+    // The node's list may not be loaded yet (remote): loadTasks picks restoreTask up in its paint().
+    if (restoreTask && !taskLists[restoreTask.site]) { void loadTasks(false); return; }
+    if (restoreTask && taskLists[restoreTask.site] && !taskLists[restoreTask.site].loading) { const t = restoreTask; restoreTask = null; void selectTask({ site: t.site, name: t.name, url: t.url }); }
   };
   const ICON_LOCAL = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
   const ICON_REMOTE = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"/></svg>';
@@ -589,7 +599,7 @@
   const currentName = (site) => { const c = status?.current?.[site]; return c && c.name ? c.name : ''; };
   // ---- tasks (site-centric navigation) ----
   let taskLists = { hark: { tasks: [] }, muse: { tasks: [] } };
-  let restoreTask = (() => { try { const v = JSON.parse(localStorage.getItem(LS.chat) || 'null'); return v && v.site && v.name ? v : null; } catch { return null; } })(); // { site, name }
+  let restoreTask = (() => { try { const v = JSON.parse(localStorage.getItem(LS.chat + (localStorage.getItem('agent_bridge_node') && localStorage.getItem('agent_bridge_node') !== 'local' ? '@' + localStorage.getItem('agent_bridge_node') : '')) || 'null'); return v && v.site && v.name ? v : null; } catch { return null; } })(); // { site, name }
   let selected = null;
   const siteLabel = { hark: 'hark.com', muse: 'muse.ai' };
   // Site keys: `hark` / `muse` (default browser) and `site@browser` for the same site in a second browser.
@@ -652,7 +662,7 @@
         if (restoreTask) {
           const { site, name, url } = restoreTask;
           const group = taskLists[site];
-          if (!group?.loading && !group?.error) {
+          if (group && !group.loading && !group.error) { // a site not listed yet (remote node still loading) must wait, not be treated as 'no such task'
             restoreTask = null;
             const task = (url && group?.tasks.find(t => t.url === url)) ||
               group?.tasks.find(t => t.name === name && (!url || !t.url || t.url === url));
@@ -1019,7 +1029,7 @@
   }
   function showOverview() {
     selected = null;
-    localStorage.removeItem(LS.chat);
+    localStorage.removeItem(lastChatKey(nodeSel));
     document.body.classList.remove('show-tx');
     $('.col.tx').classList.add('home');
     $('#taskTitle').textContent = '会话概览'; $('#taskTitle').title = '';
@@ -1030,7 +1040,7 @@
   async function selectTask(t) {
     restoreTask = null;
     $('.col.tx').classList.remove('home');
-    selected = t; localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); renderTasks();
+    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); renderTasks();
     const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true };
     renderTx();
     const me = selected, myTx = tx;
