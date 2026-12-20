@@ -377,7 +377,14 @@ impl SiteAdapter for MuseAdapter {
         let r = self.side_chat_ref(&o, &task.name);
         let (b, i, _) = self.name_parts(&task.name);
         let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i}).to_string())])?;
-        let opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+        // The page script is a one-shot; right after ensure_ready() (which may have reloaded) the sidebar rows can still
+        // be hydrating with an empty [title]. Retry for ~3 s before giving up (a peer hit this on every open).
+        let mut opened = Value::Null;
+        for attempt in 0..8 {
+            opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
+            if opened.as_str() == Some("ok") { break; }
+            if attempt < 7 { tokio::time::sleep(std::time::Duration::from_millis(400)).await; }
+        }
         if opened.as_str() != Some("ok") || r.is_none() {
             // Keep the diagnosis in the hub log: which lookup failed and what the DOM holds (site layout changes show up here).
             let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
