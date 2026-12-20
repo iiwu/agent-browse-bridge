@@ -34,7 +34,10 @@ pub enum TaskKind {
 }
 
 /// A pending authorization on the page (only while the agent waits for the user).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Field names are camelCase on the wire (page scripts and the console both use them) — without the rename every
+/// approval silently failed to deserialise and the console never showed a choice.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ApprovalRequest {
     pub kind: ApprovalKind,
     pub message_id: String,
