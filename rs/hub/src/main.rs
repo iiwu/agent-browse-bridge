@@ -36,6 +36,14 @@ fn main() -> Result<()> {
         supervisor::apply_update_helper(pid);
         return Ok(());
     }
+    // One instance per machine. The supervisor holds 127.0.0.1:3221; a hub started by hand while a supervisor
+    // runs would fight it for :3220, so refuse unless the supervisor spawned us (AGENT_BRIDGE_SUPERVISED).
+    if std::env::args().skip(1).any(|a| a == "--hub") && std::env::var_os("AGENT_BRIDGE_SUPERVISED").is_none() {
+        if std::net::TcpStream::connect_timeout(&"127.0.0.1:3221".parse().unwrap(), std::time::Duration::from_millis(300)).is_ok() {
+            eprintln!("agent-bridge is already running (supervisor on :3221); this hub was not started by it — exiting.\n  Use the tray icon, or stop the running instance first.");
+            std::process::exit(2);
+        }
+    }
     if std::env::args().skip(1).any(|a| a == "--hub") {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         return rt.block_on(async { run().await });

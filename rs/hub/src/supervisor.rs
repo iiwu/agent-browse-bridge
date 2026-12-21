@@ -54,6 +54,7 @@ pub static TRAY: TrayState = TrayState {
 
 /// Ctrl+C, the tray's "quit", and shutdown all go through here.
 pub fn request_stop() { STOPPING.store(true, Ordering::SeqCst); }
+pub fn is_stopping() -> bool { STOPPING.load(Ordering::SeqCst) }
 
 /// Tray-thread diagnostics go to supervisor.log (the tray thread has no stderr worth speaking of).
 pub fn tray_log(msg: &str) {

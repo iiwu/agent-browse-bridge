@@ -3,12 +3,10 @@
 //! restarts the hub, or quits. Everything that needs hub state goes through the shared `TrayState` the supervisor
 //! refreshes on every health tick (so the tray never talks to the hub itself).
 use crate::supervisor::{human_secs, TraySnapshot, TRAY};
-use std::sync::atomic::Ordering;
 
 const WM_APP_TRAY: u32 = 0x8000 + 1; // clicked the icon
 const WM_APP_RESTART: u32 = 0x8000 + 2; // supervisor asks us to update tooltip/state
 const CMD_OPEN: u32 = 1;
-const CMD_RESTART: u32 = 2;
 const CMD_QUIT: u32 = 3;
 
 /// Start the tray thread once (idempotent).
@@ -25,10 +23,10 @@ mod win {
         pub fn CreateWindowExW(ex: u32, cls: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: *mut core::ffi::c_void, menu: *mut core::ffi::c_void, inst: *mut core::ffi::c_void, param: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
         pub fn DefWindowProcW(hwnd: *mut core::ffi::c_void, msg: u32, w: usize, l: isize) -> isize;
         pub fn GetMessageW(msg: *mut MSG, hwnd: *mut core::ffi::c_void, min: u32, max: u32) -> i32;
+        pub fn PeekMessageW(msg: *mut MSG, hwnd: *mut core::ffi::c_void, min: u32, max: u32, remove: u32) -> i32;
         pub fn TranslateMessage(msg: *const MSG) -> i32;
         pub fn DispatchMessageW(msg: *const MSG) -> isize;
         pub fn PostMessageW(hwnd: *mut core::ffi::c_void, msg: u32, w: usize, l: isize) -> i32;
-        pub fn PostQuitMessage(code: i32) -> ();
         pub fn DestroyWindow(hwnd: *mut core::ffi::c_void) -> i32;
         pub fn LoadIconW(inst: *mut core::ffi::c_void, name: *const u16) -> *mut core::ffi::c_void;
         pub fn CreateIconFromResourceEx(presbits: *const u8, dwResSize: u32, fIcon: i32, dwVer: u32, cxDesired: i32, cyDesired: i32, flags: u32) -> *mut core::ffi::c_void;
@@ -76,7 +74,11 @@ unsafe fn run() {
     RegisterClassExW(&wc);
     // Off-screen but WS_VISIBLE: SetForegroundWindow (needed for the popup menu to stay open) fails on a hidden window.
     const WS_VISIBLE: u32 = 0x10000000; const WS_POPUP: u32 = 0x80000000;
-    let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("agent-bridge").as_ptr(), WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null_mut());
+    // WS_EX_TOOLWINDOW: a tool window never gets a taskbar button and never shows in Alt+Tab — the tray icon is
+    // the ONLY presence this process has. (Without it the off-screen popup showed up as a taskbar button whose
+    // "close" destroyed the window and, with it, the icon.)
+    const WS_EX_TOOLWINDOW: u32 = 0x80;
+    let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), wide("agent-bridge").as_ptr(), WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null_mut());
     if hwnd.is_null() { eprintln!("tray: CreateWindow failed"); return; }
     HWND.with(|h| *h.borrow_mut() = Some(hwnd));
     let icon = load_icon().unwrap_or_else(|| LoadIconW(inst, IDI_APPLICATION));
@@ -85,10 +87,16 @@ unsafe fn run() {
     Shell_NotifyIconW(NIM_ADD, &mut ni);
     NID.with(|n| *n.borrow_mut() = Some(ni));
 
+    // Peek with a timeout so the loop ends when the supervisor stops (GetMessage would block forever).
+    const PM_REMOVE: u32 = 1;
     let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 }, lPrivate: 0 };
-    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    loop {
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if crate::supervisor::is_stopping() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     // removing the icon on exit
     NID.with(|n| { if let Some(ni) = n.borrow_mut().as_mut() { Shell_NotifyIconW(NIM_DELETE, ni); } });
@@ -130,9 +138,8 @@ unsafe extern "system" fn wndproc(hwnd: *mut core::ffi::c_void, msg: u32, w: usi
                     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&hubline).as_ptr());
                     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&relayline).as_ptr());
                     AppendMenuW(menu, MF_STRING, 0, wide("—").as_ptr()); // separator-ish
-                    AppendMenuW(menu, MF_STRING, CMD_OPEN as usize, wide("打开控制台").as_ptr());
-                    AppendMenuW(menu, MF_STRING, CMD_RESTART as usize, wide("重启 hub").as_ptr());
-                    AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, wide("退出 agent-bridge").as_ptr());
+                    AppendMenuW(menu, MF_STRING, CMD_OPEN as usize, wide("打开").as_ptr());
+                    AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, wide("退出").as_ptr());
                     let mut pt = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut pt);
                     // The owner must be the FOREGROUND window before TrackPopupMenu, or the menu closes at once (and
@@ -144,7 +151,6 @@ unsafe extern "system" fn wndproc(hwnd: *mut core::ffi::c_void, msg: u32, w: usi
                     PostMessageW(hwnd, 0 /*WM_NULL*/, 0, 0);
                     match cmd {
                         CMD_OPEN => open_console(),
-                        CMD_RESTART => TRAY.restart.store(true, Ordering::SeqCst),
                         CMD_QUIT => crate::supervisor::request_stop(),
                         _ => {}
                     }
@@ -154,7 +160,9 @@ unsafe extern "system" fn wndproc(hwnd: *mut core::ffi::c_void, msg: u32, w: usi
             0
         }
         WM_APP_RESTART => { refresh(); 0 }
-        WM_DESTROY => { PostQuitMessage(0); 0 }
+        // Not user-closable: a taskbar "close" or Alt+F4 used to end the message loop and the icon vanished while the
+        // process kept running. The icon lives exactly as long as the supervisor: the loop below exits on STOPPING.
+        0x10 /*WM_CLOSE*/ | WM_DESTROY => 0,
         _ => DefWindowProcW(hwnd, msg, w, l),
     }
 }
