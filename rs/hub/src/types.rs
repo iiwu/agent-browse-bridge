@@ -110,6 +110,13 @@ pub struct TranscriptMessage {
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalRequest>,
+    /// Message shape for the console: "" = ordinary message, "card" = document card (hark summary/artifact).
+    /// Choice/approval need no kind: the approval field already carries them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    /// Card title (kind == "card"); empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

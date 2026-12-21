@@ -34,6 +34,8 @@ struct RawMsg {
     #[serde(default)] epoch: Option<f64>,
     attachments: Vec<Value>,
     approval: Option<Value>,
+    #[serde(default)] kind: String,
+    #[serde(default)] title: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -366,7 +368,7 @@ impl SiteAdapter for HarkAdapter {
             };
             let id = if m.mid.is_empty() { hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(","))) } else { hash_id(&m.mid) };
             let approval = m.approval.and_then(|v| serde_json::from_value::<ApprovalRequest>(v).ok());
-            TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval }
+            TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval, kind: if m.kind == "card" { m.kind } else { String::new() }, title: direct_links(m.title.trim()) }
         }).collect();
         Ok(Transcript { messages, has_more_older: true })
     }

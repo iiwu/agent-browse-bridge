@@ -247,6 +247,14 @@
   .approval .opts button:disabled { opacity:.5; cursor:default; }
   .approval .opts button.picked { opacity:1; font-weight:600; border-color:currentColor; }
   .approval .sel { margin-top:6px; font-size:12px; color:var(--mut); }
+  /* Document card (kind === 'card', e.g. hark summary): title row + collapsible document body, same on both sites. */
+  .doccard { width:100%; border:1px solid var(--line); border-radius:16px; background:var(--panel); box-shadow:var(--sh); overflow:hidden; }
+  .doccard-head { display:flex; align-items:center; gap:10px; width:100%; box-sizing:border-box; padding:12px 16px; border:0; background:transparent; color:var(--fg); font:inherit; text-align:left; cursor:pointer; }
+  .doccard-head:hover { background:var(--panel2); }
+  .doccard-head .t { flex:1 1 auto; min-width:0; font-size:14.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .doccard-head .tg { flex:0 0 auto; font-size:12.5px; color:var(--mut); }
+  .doccard-body { padding:2px 16px 12px; border-top:1px solid var(--line); }
+  .doccard-body .bubble.md { padding:8px 0 0; }
   .banner button { margin-left:auto; }
   .loadmore { text-align:center; padding:6px; color:var(--mut); font-size:12px; cursor:pointer; }
   .daysep { text-align:center; color:var(--mut); font-size:11px; margin:8px 0 2px; }
@@ -851,7 +859,7 @@
 
   // ---- transcript ----
   const convEl = $('#conv');
-  const txKey = (t) => `agent_bridge_tx9_${t.site}_${t.name}`; // v9: message ids are 64-bit hashes of the sites' own ids (v8 was 32-bit), so older caches never overlap -> the merge would double every message; v1-v8 caches are ignored
+  const txKey = (t) => `agent_bridge_tx10_${t.site}_${t.name}`; // v10: messages carry kind/title (document cards); v9 caches lack them and would render cards as plain documents until refreshed. v9: 64-bit id hashes (v8 was 32-bit), older caches never overlap -> the merge would double every message
   let tx = { messages: [], hasMoreOlder: true, showing: true, loading: false, stick: true };
   // Sends awaiting a reply: task key -> { text, at }. Drives transcript polling and the typing indicator.
   const awaiting = new Map();
@@ -862,7 +870,7 @@
   const cachePut = (t) => localStorage.setItem(txKey(t), JSON.stringify({ messages: tx.messages.slice(-300), hasMoreOlder: tx.hasMoreOlder, at: Date.now() }));
   const cacheGet = (t) => { try { return JSON.parse(localStorage.getItem(txKey(t)) || 'null'); } catch { return null; } };
   // One-time: forget transcripts cached under an older id scheme (see txKey).
-  if (!localStorage.getItem('agent_bridge_tx9_purged')) { Object.keys(localStorage).filter((k) => /^agent_bridge_tx[0-8]_/.test(k)).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('agent_bridge_tx9_purged', '1'); }
+  if (!localStorage.getItem('agent_bridge_tx10_purged')) { Object.keys(localStorage).filter((k) => /^agent_bridge_tx[0-9]_/.test(k)).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('agent_bridge_tx10_purged', '1'); }
   function renderTx() {
     if (!selected) return;
     const t = selected;
@@ -873,7 +881,7 @@
     $('#taskIm').textContent = imBindingsOf(t).length ? 'IM：' + imBindingsOf(t).join(', ') : '';
     // Same messages, same flags => keep the DOM (and the user's selection); only the live typing label may move.
     const aw = tx.showing ? awaiting.get(chatKeyOf(t)) : null;
-    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', !!aw, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval])]);
+    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', !!aw, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval, m.kind, m.title])]);
     if (tx.__key === key) {
       const lv = convEl.querySelector('.typing .live');
       if (lv) lv.textContent = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
@@ -929,9 +937,33 @@
     setTimeout(apply, 150);
     setTimeout(apply, 800);
   }
+  // Document cards (hark summary/artifact): collapsed title row, document body on expand. Short cards start
+  // open; the user's toggle wins afterwards (state keyed by message id, like `expanded` for long messages).
+  const cardState = new Map();
+  const CARD_OPEN_MAX = 600;
+  function renderCard(m) {
+    const card = document.createElement('div'); card.className = 'doccard';
+    const head = document.createElement('button'); head.className = 'doccard-head'; head.type = 'button';
+    const t = document.createElement('span'); t.className = 't';
+    t.textContent = (m.title && m.title.trim()) || ((m.text || '').split('\n').find((l) => l.trim()) || '文档').trim().slice(0, 80);
+    t.title = t.textContent;
+    const tg = document.createElement('span'); tg.className = 'tg';
+    head.append(t, tg); card.appendChild(head);
+    const wrap = document.createElement('div'); wrap.className = 'doccard-body';
+    const b = document.createElement('div'); b.className = 'bubble md';
+    const body = document.createElement('div'); body.className = 'md-body';
+    if (m.html && m.html.trim()) body.innerHTML = m.html; else body.textContent = m.text || '';
+    b.appendChild(body); wrap.appendChild(b); card.appendChild(wrap);
+    const paint = (open) => { wrap.hidden = !open; tg.textContent = open ? '收起 ▴' : '展开 ▾'; head.setAttribute('aria-expanded', String(open)); };
+    head.onclick = () => { const open = wrap.hidden; cardState.set(m.id, open); paint(open); };
+    paint(cardState.has(m.id) ? cardState.get(m.id) : (m.text || '').length < CARD_OPEN_MAX);
+    return card;
+  }
   function renderMsg(m) {
     const d = document.createElement('div'); d.className = 'row ' + (m.role === 'user' ? 'me' : 'them'); d.dataset.id = m.id;
-    if (m.html && m.html.trim()) {
+    if (m.kind === 'card' && m.role !== 'user') {
+      d.appendChild(renderCard(m));
+    } else if (m.html && m.html.trim()) {
       const b = document.createElement('div'); b.className = 'bubble md';
       const body = document.createElement('div'); body.className = 'md-body'; body.innerHTML = m.html; b.appendChild(body);
       d.appendChild(b);

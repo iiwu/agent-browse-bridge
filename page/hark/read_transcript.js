@@ -48,6 +48,7 @@
             // Its rendered markdown is kept as sanitized HTML (whitelisted tags only) so the console can show it formatted.
             let summaryText = '';
             let summaryHtml = '';
+            let cardTitle = '';
             const drop = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'NOSCRIPT', 'SVG', 'MATH', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SELECT', 'VIDEO', 'AUDIO', 'IMG']);
             const allow = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'UL', 'OL', 'LI', 'STRONG', 'EM', 'B', 'I', 'U', 'S', 'DEL', 'CODE', 'PRE', 'BLOCKQUOTE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'BR', 'HR', 'A', 'SPAN']);
             const sanitize = (root) => {
@@ -96,6 +97,7 @@
                 const holder = document.createElement('div'); holder.innerHTML = summaryText; summaryText = holder.textContent.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
               }
               const pv = c.querySelector('[data-testid="summary-preview"]');
+              if (!cardTitle && pv) { const h = pv.querySelector('h1, h2, h3'); if (h) cardTitle = (h.textContent || '').replace(/\s+/g, ' ').trim(); }
               if (pv) {
                 const tmp = document.createElement('div'); tmp.innerHTML = pv.innerHTML;
                 summaryHtml = sanitize(tmp);
@@ -103,6 +105,7 @@
                 summaryText = txt.innerHTML.replace(/<\/(td|th)>/gi, '\t').replace(/<\/(p|h[1-6]|li|pre|blockquote|tr|div)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n');
                 const holder = document.createElement('div'); holder.innerHTML = summaryText; summaryText = holder.textContent.replace(/\n{3,}/g, '\n\n').trim();
               }
+              if (!cardTitle) cardTitle = title;
               attachments.push({ name: title, kind: 'card', href: '/api/messages/' + (msgEl.getAttribute('data-message-id') || '') + '/pdf' });
             }
             // "ask" rows are authorization requests: the row text is the question, its buttons the answers.
@@ -121,7 +124,7 @@
             // the console; text stays the plain-text rendering for notifications and the IM channels.
             let textHtml;
             if (textEl) { const tmp = document.createElement('div'); tmp.innerHTML = textEl.innerHTML; textHtml = sanitize(tmp); }
-            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textHtml || (textEl || !summaryHtml ? undefined : summaryHtml), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval, mid: (bubble && bubble.getAttribute('data-bubble-id')) || '' });
+            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textHtml || (textEl || !summaryHtml ? undefined : summaryHtml), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval, kind: (!textEl && summaryHtml) ? 'card' : undefined, title: (!textEl && summaryHtml && cardTitle) ? cardTitle : undefined, mid: (bubble && bubble.getAttribute('data-bubble-id')) || '' });
           }
           return JSON.stringify({ messages: msgs });
         })()
