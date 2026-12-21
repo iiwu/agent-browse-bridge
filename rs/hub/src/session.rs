@@ -81,13 +81,13 @@ impl Sessions {
         out
     }
 
-    /// What each site instance is doing right now, read-only page evals cached 5 s (the console polls every 5 s).
+    /// What each site instance is doing right now, read-only page evals cached 1.5 s (the console polls status every 2 s).
     pub async fn activities(&self) -> HashMap<SiteId, Activity> {
         let mut out = HashMap::new();
         let sites = self.hub.sites();
         let mut futs = Vec::new();
         for site in sites {
-            if let Some((at, act)) = self.activity_cache.lock().get(&site) { if at.elapsed() < Duration::from_secs(5) { out.insert(site, act.clone()); continue; } }
+            if let Some((at, act)) = self.activity_cache.lock().get(&site) { if at.elapsed() < Duration::from_millis(1500) { out.insert(site, act.clone()); continue; } }
             let a = self.hub.adapter(&site).ok();
             futs.push((site, a));
         }
@@ -144,6 +144,12 @@ impl Sessions {
     /// the same site: the older one is dropped before it drives the tab, so the page loads once, not twice.
     pub async fn open(&self, r: &TaskRef) -> Result<ReadOut> {
         let my = { let mut s = self.open_seq.lock(); let e = s.entry(r.site.clone()).or_insert(0); *e += 1; *e };
+        // Fast path: the tab already shows this task (re-selecting it, or switching back to the site's current
+        // chat) — one probe read answers, skipping ensure_ready + navigation + the site lock entirely. When it
+        // is not showing, that probe is the only extra cost (~one eval) before the normal open below.
+        if let Ok(pre) = self.read(r).await {
+            if pre.showing && *self.open_seq.lock().get(&r.site).unwrap_or(&0) == my { return Ok(pre); }
+        }
         let (task, _) = self.resolve(r).await?;
         let t2 = task.clone();
         self.hub.with_site(&r.site, |a| async move {

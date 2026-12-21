@@ -235,6 +235,7 @@
   #notices { position:fixed; z-index:55; right:12px; top:54px; width:min(380px,calc(100% - 24px)); max-height:45vh; overflow:auto; }
   #notices .banner { background:var(--panel); color:var(--fg); overflow-wrap:anywhere; }
   .banner.error { color:var(--err); border-color:var(--err); }
+  .banner.slim { border:0; background:transparent; padding:2px 4px; font-size:12px; }
   .banner.warn { color:var(--warn); border-color:var(--warn); }
   .approval { width:min(var(--bw),100%); padding:14px 16px; border:1px solid var(--line); border-radius:16px; background:var(--panel); margin:2px 0; box-shadow:var(--sh); }
   .approval .q { font-size:14px; line-height:1.5; white-space:pre-wrap; }
@@ -562,7 +563,7 @@
   };
   const fmtSize = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
   const hm = (ms) => new Date(ms).toTimeString().slice(0, 8);
-  // Write to the DOM only when the content changed: the status poll (5s) and transcript poll (3-5s) must not wipe the user's text selection.
+  // Write to the DOM only when the content changed: the status poll (2s) and transcript poll (1.5-5s) must not wipe the user's text selection.
   const setHtml = (el, html) => { if (!el) return false; if (el.__html === html) return false; el.__html = html; el.innerHTML = html; return true; };
   const setText = (el, text) => { if (el && el.__text !== text) { el.__text = text; el.textContent = text; } };
   // Panes follow new entries only while the user is at the bottom; scrolled up, they stay where they are.
@@ -893,7 +894,7 @@
     convEl.innerHTML = '';
     const col = document.createElement('div'); col.className = 'txcol';
     if (!tx.showing || tx.opening) {
-      const b = document.createElement('div'); b.className = 'banner'; b.innerHTML = tx.opening ? (nodeOf(selected?.site || '') ? `<span>正在通过 <b>${esc(peerName(nodeOf(selected.site)))}</b> 的浏览器打开这个会话…</span>` : '<span>正在让浏览器页面切换到这个任务…</span>') : `<span>浏览器页面当前显示的是该站的另一个任务。</span><button class="ghost sm">切回此任务</button>`;
+      const b = document.createElement('div'); b.className = 'banner' + (tx.opening && tx.messages.length ? ' slim' : ''); b.innerHTML = tx.opening ? (tx.messages.length ? '<span>正在切换到最新内容…</span>' : (nodeOf(selected?.site || '') ? `<span>正在通过 <b>${esc(peerName(nodeOf(selected.site)))}</b> 的浏览器打开这个会话…</span>` : '<span>正在让浏览器页面切换到这个任务…</span>')) : `<span>浏览器页面当前显示的是该站的另一个任务。</span><button class="ghost sm">切回此任务</button>`;
       const bb = b.querySelector('button'); if (bb) bb.onclick = () => selectTask(t); col.appendChild(b);
     }
     if (tx.hasMoreOlder) { const lm = document.createElement('div'); lm.className = 'loadmore'; lm.textContent = tx.loading ? '加载更早的消息…' : '↑ 加载更早的消息'; lm.onclick = () => loadOlder(); col.appendChild(lm); }
@@ -1190,21 +1191,24 @@
       tx.messages.push({ id: 'local-' + Date.now(), role: 'user', text: t, time: '', date: '', local: true, attachments: files.map((f) => ({ name: f.name, kind: 'file' })) });
       tx.showing = true;
       renderTx();
+      // Reflect the send on the page/status right away instead of waiting for the next poll tick.
+      lastPoll = Date.now(); readTx(); loadStatus();
     } catch (e) { toast('发送失败：' + e.message); }
   };
   $('#sendBtn').onclick = send;
   outText.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); if (!sendBtn.hidden) send(); } });
-  // Transcript polling: every 3s while a reply is awaited, otherwise every 5s while the conversation tab is shown.
+  // Transcript polling: every 1.5s while a reply is awaited, otherwise every 5s (local) / 8s (remote) while shown.
   let lastPoll = 0;
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadStatus(); if (selected) readTx(); } });
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (!selected || !document.querySelector('#tab-debug.active')) return;
-    // A remote site costs a round trip to the peer hub on every poll; 8 s when idle, 3 s while a reply is awaited.
-    // Adaptive: a reply being awaited or the page generating -> 3 s; otherwise idle pages need far fewer polls
-    // (local 12 s, remote 20 s — each one is a round trip through the peer hub too).
+    // A remote site costs a round trip to the peer hub on every poll, so idle remote polls stay slower.
+    // Adaptive: a reply being awaited or the page generating -> 1.5 s; otherwise idle pages need far fewer
+    // polls (local 5 s, remote 8 s — each remote one is a round trip through the peer hub too). Reads are
+    // signature-shortcut when unchanged, so the busy cadence costs one small eval per tick.
     const busy = !!tx.activity?.busy || tx.activity?.awaiting;
-    const every = (awaiting.has(chatKeyOf(selected)) || busy) ? 3000 : (nodeOf(selected.site) ? 20000 : 12000);
+    const every = (awaiting.has(chatKeyOf(selected)) || busy) ? 1500 : (nodeOf(selected.site) ? 8000 : 5000);
     if (Date.now() - lastPoll >= every) { lastPoll = Date.now(); readTx(); }
   }, 1000);
 
@@ -1301,7 +1305,7 @@
       if (ckey !== lastCurrentKey) { lastCurrentKey = ckey; renderTasks(); }
     } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; }
   }
-  setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 5000); loadStatus();
+  setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 2000); loadStatus();
 
   // ---- version + update (status.version comes from the hub; /api/version forces a check, /api/update installs) ----
   let versionInfo = null;

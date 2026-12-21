@@ -141,7 +141,7 @@ impl<'a> Base<'a> {
     pub async fn url(&self) -> Result<String> {
         self.eval_string("location.href").await
     }
-    /// Resolves true when pred() holds; on timeout throws, or resolves false when `soft`. 1.5 s polls.
+    /// Resolves true when pred() holds; on timeout throws, or resolves false when `soft`. 250 ms polls.
     pub async fn wait_for<F, Fut>(&self, mut pred: F, timeout_ms: u64, soft: bool) -> Result<bool>
     where
         F: FnMut() -> Fut,
@@ -152,7 +152,7 @@ impl<'a> Base<'a> {
             if pred().await.unwrap_or(false) {
                 return Ok(true);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;   // was 1500 before the FIRST check too: a ready page still cost 1.5 s per wait
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;   // was 1500 before the FIRST check too: a ready page still cost 1.5 s per wait
         }
         if soft {
             return Ok(false);

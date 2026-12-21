@@ -90,9 +90,10 @@ impl HarkAdapter {
         if visible.as_bool() == Some(true) && o.contains("- button \"New project\"") { return Ok(o); }
         let Some(projects) = ref_of(&o, "button", "Projects") else { bail!("hark: \"Projects\" button not found") };
         self.ctx.browse.click(&self.ctx.tab_id, &projects).await?;
-        tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+        // Poll for the drawer instead of a fixed 3 s sleep: it usually slides in within a few hundred ms.
+        let opened = self.base().wait_for(|| async { Ok(self.ctx.browse.snapshot(&self.ctx.tab_id).await?.contains("- button \"New project\"")) }, 5_000, true).await?;
         o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
-        if !o.contains("- button \"New project\"") { bail!("hark: projects drawer did not open"); }
+        if !opened || !o.contains("- button \"New project\"") { bail!("hark: projects drawer did not open"); }
         Ok(o)
     }
     async fn read_rows(&self) -> Result<Vec<(Option<String>, String)>> {
@@ -221,7 +222,7 @@ impl SiteAdapter for HarkAdapter {
             // Drawer slid away between listing and clicking: reopen via "Projects" and retry once.
             let Some(projects) = ref_of(&o, "button", "Projects") else { return Err(e) };
             self.ctx.browse.click(&self.ctx.tab_id, &projects).await?;
-            tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+            self.base().wait_for(|| async { Ok(self.ctx.browse.snapshot(&self.ctx.tab_id).await?.contains("- button \"New project\"")) }, 5_000, true).await?;
             let o2 = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
             r = ref_of(&o2, "button", &task.name);
             let Some(r2) = r else { bail!("hark: project \"{}\" not found after reopening drawer", task.name) };

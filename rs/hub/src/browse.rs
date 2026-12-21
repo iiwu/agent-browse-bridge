@@ -427,12 +427,12 @@ pub async fn wait_composer(browse: &Browse, tab: &str, probe_js: &str, timeout_m
         if loading {
             complete_without = 0;
         } else {
-            complete_without += 1500;
+            complete_without += 400;
         }
         if complete_without >= 15_000 {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
     }
     false
 }
