@@ -115,16 +115,33 @@
   .col .body { flex:1; min-height:0; overflow:auto; }
   /* Agent status bar: one quiet line under the title bar (muse-style: dot + text, meta right-aligned). */
   .agentbar { flex:none; display:flex; align-items:center; gap:8px; padding:6px 16px; border-bottom:1px solid var(--line); font-size:12.5px; color:var(--mut); min-height:30px; box-sizing:border-box; }
-  .agentbar .adot, .sitegroup .title .adot { flex:0 0 auto; width:8px; height:8px; border-radius:50%; background:var(--mut); }
-  .agentbar .adot.idle, .sitegroup .title .adot.idle { background:var(--ok); }
-  .agentbar .adot.busy, .sitegroup .title .adot.busy { background:var(--acc); animation:ab-pulse 1.2s ease-in-out infinite; }
-  .agentbar .adot.await, .sitegroup .title .adot.await { background:var(--warn); border-radius:2px; transform:rotate(45deg) scale(.9); }
-  .agentbar .adot.blocked, .agentbar .adot.auth, .sitegroup .title .adot.blocked, .sitegroup .title .adot.auth { background:var(--err); }
-  .agentbar .adot.offline, .sitegroup .title .adot.offline { background:transparent; border:1.5px solid var(--mut); width:6px; height:6px; }
-  @media (prefers-reduced-motion: reduce) { .agentbar .adot.busy, .sitegroup .title .adot.busy { animation:none; } }
+  .agentbar .adot, .sitegroup .title .adot, .chattabs .adot { flex:0 0 auto; width:8px; height:8px; border-radius:50%; background:var(--mut); }
+  .agentbar .adot.idle, .sitegroup .title .adot.idle, .chattabs .adot.idle { background:var(--ok); }
+  .agentbar .adot.busy, .sitegroup .title .adot.busy, .chattabs .adot.busy { background:var(--acc); animation:ab-pulse 1.2s ease-in-out infinite; }
+  .agentbar .adot.await, .sitegroup .title .adot.await, .chattabs .adot.await { background:var(--warn); border-radius:2px; transform:rotate(45deg) scale(.9); }
+  .agentbar .adot.blocked, .agentbar .adot.auth, .sitegroup .title .adot.blocked, .sitegroup .title .adot.auth, .chattabs .adot.blocked, .chattabs .adot.auth { background:var(--err); }
+  .agentbar .adot.offline, .sitegroup .title .adot.offline, .chattabs .adot.offline { background:transparent; border:1.5px solid var(--mut); width:6px; height:6px; }
+  @media (prefers-reduced-motion: reduce) { .agentbar .adot.busy, .sitegroup .title .adot.busy, .chattabs .adot.busy { animation:none; } }
   .agentbar .astate { color:var(--fg); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .agentbar .adur { font-variant-numeric:tabular-nums; white-space:nowrap; }
   .agentbar .ameta { margin-left:auto; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; }
+
+  /* Pinned chat tabs (view tabs): cross-node/site, active tab drives the page, others are cached views. */
+  .chattabs { flex:none; display:flex; gap:4px; padding:6px 10px 0; overflow-x:auto; scrollbar-width:thin; }
+  .chattabs[hidden] { display:none; }
+  .ctab { flex:0 1 auto; min-width:0; max-width:220px; display:flex; align-items:center; gap:6px; padding:5px 6px 5px 10px; border:1px solid var(--line); border-bottom:0; border-radius:9px 9px 0 0; background:var(--panel2); color:var(--mut); cursor:pointer; font-size:12.5px; }
+  .ctab:hover { color:var(--fg); }
+  .ctab.active { background:var(--panel); color:var(--fg); box-shadow:inset 0 2px 0 var(--acc); }
+  .ctab .cn { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+  .ctab .cs { flex:none; font-size:10.5px; color:var(--mut); white-space:nowrap; }
+  .ctab .unread { flex:none; width:7px; height:7px; border-radius:50%; background:var(--acc); }
+  .ctab .cx { flex:0 0 18px; width:18px; height:18px; border:0; border-radius:5px; background:transparent; color:var(--mut); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; font-size:13px; line-height:1; padding:0; }
+  .ctab .cx:hover { background:var(--hover); color:var(--fg); }
+  .taskitem .pin { flex:0 0 22px; width:22px; height:22px; border:0; border-radius:6px; background:transparent; color:var(--mut); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; opacity:0; pointer-events:none; transition:opacity .12s; padding:0; }
+  .taskitem:hover .pin, .taskitem:focus-within .pin, .taskitem .pin.pinned { opacity:1; pointer-events:auto; }
+  .taskitem .pin:hover { background:var(--panel); color:var(--fg); }
+  .taskitem .pin.pinned { color:var(--acc); }
+  .taskitem .pin svg { width:13px; height:13px; }
   .sitegroup .title .astate { font-size:11px; font-weight:400; color:var(--mut); white-space:nowrap; }
   .composer { display:flex; align-items:flex-end; gap:4px; padding:8px 10px; border-radius:24px; background:var(--panel); border:1px solid var(--line); box-shadow:0 2px 9px #101d3c0a; transition:border-color .15s; }
   .composer:focus-within { border-color:var(--acc); }
@@ -378,7 +395,7 @@
   @media (pointer: coarse) {
     .composer textarea { font-size:16px; }
     .composer .cbtn { width:36px; height:36px; }
-    .taskitem .more { opacity:1; pointer-events:auto; width:32px; flex-basis:32px; height:32px; }
+    .taskitem .more, .taskitem .pin { opacity:1; pointer-events:auto; width:32px; flex-basis:32px; height:32px; }
   }
   @media (max-width:410px) { .brand-name { display:none; } nav { margin-left:0; } header .tools { margin-left:auto; } }
   :root { color-scheme:light dark; }
@@ -473,6 +490,7 @@
         <div class="listfoot"><span class="hint" id="tasksAt"></span></div>
       </div>
       <div class="col tx home">
+        <div class="chattabs" id="chatTabs" role="tablist" aria-label="钉选的会话" hidden></div>
         <div class="hd">
           <button class="icon" id="toggleList" title="隐藏会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
           <button class="icon" id="backToList" title="返回会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg></button>
@@ -710,7 +728,74 @@
     setText(meta, [relayTxt, pingTxt, cur].filter(Boolean).join(' · '));
     meta.title = meta.textContent;
   }
+
+  // ---- pinned chat tabs (view tabs) ----
+  // One live page per site, so tabs are views: the active tab is `selected` and drives the page via
+  // selectTask; inactive tabs show their cached transcript + status and never navigate the page.
+  const TAB_MAX = 8;
+  const tabKeyOf = (t) => t.site + '\n' + t.name;
+  let pinnedTabs = (() => { try { const v = JSON.parse(localStorage.getItem('agent_bridge_tabs') || '[]'); return Array.isArray(v) ? v.filter((t) => t && t.site && t.name).slice(0, TAB_MAX) : []; } catch { return []; } })();
+  const tabUnread = new Set(); // tabKeys with a reply finished while the tab was inactive
+  const saveTabs = () => localStorage.setItem('agent_bridge_tabs', JSON.stringify(pinnedTabs));
+  const isPinned = (t) => pinnedTabs.some((x) => tabKeyOf(x) === tabKeyOf(t));
+  function togglePin(t) {
+    if (isPinned(t)) { pinnedTabs = pinnedTabs.filter((x) => tabKeyOf(x) !== tabKeyOf(t)); tabUnread.delete(tabKeyOf(t)); }
+    else {
+      if (pinnedTabs.length >= TAB_MAX) { toast('最多钉选 ' + TAB_MAX + ' 个会话，先关掉一个 tab', 'error'); return; }
+      pinnedTabs.push({ site: t.site, name: t.name, url: t.url || '' });
+    }
+    saveTabs(); renderChatTabs(); renderTasks();
+  }
+  function closeTab(t) {
+    pinnedTabs = pinnedTabs.filter((x) => tabKeyOf(x) !== tabKeyOf(t));
+    tabUnread.delete(tabKeyOf(t)); saveTabs(); renderChatTabs(); renderTasks();
+  }
+  function renderChatTabs() {
+    const bar = $('#chatTabs'); if (!bar) return;
+    const key = JSON.stringify([pinnedTabs, selected && tabKeyOf(selected), [...tabUnread],
+      pinnedTabs.map((t) => currentName(t.site) === t.name ? agentStateOf(t.site).kind : 'offline')]);
+    if (bar.__key === key) return; bar.__key = key;
+    bar.hidden = !pinnedTabs.length;
+    if (!pinnedTabs.length) { bar.replaceChildren(); return; }
+    bar.replaceChildren(...pinnedTabs.map((t) => {
+      const active = !!selected && selected.site === t.site && selected.name === t.name;
+      // Activity belongs to the task the page currently shows; only that tab gets the live state dot.
+      const live = currentName(t.site) === t.name;
+      const ag = live ? agentStateOf(t.site) : { kind: 'offline', label: '页面当前显示该站点的其他会话' };
+      const el = document.createElement('div');
+      el.className = 'ctab' + (active ? ' active' : ''); el.role = 'tab'; el.setAttribute('aria-selected', String(active));
+      el.title = t.name + ' · ' + siteName(t.site) + ' · ' + ag.label + (tabUnread.has(tabKeyOf(t)) ? ' · 有新回复' : '');
+      el.innerHTML = '<span class="adot ' + ag.kind + '"></span><span class="cn">' + esc(t.name) + '</span><span class="cs">' + esc(siteName(t.site)) + '</span>' +
+        (tabUnread.has(tabKeyOf(t)) && !active ? '<span class="unread" aria-label="有新回复"></span>' : '');
+      const cx = document.createElement('button'); cx.className = 'cx'; cx.textContent = '×'; cx.title = '关闭 tab（取消钉选）'; cx.setAttribute('aria-label', '关闭 tab ' + t.name);
+      cx.onclick = (ev) => { ev.stopPropagation(); closeTab(t); };
+      el.appendChild(cx);
+      el.onclick = () => {
+        if (active) return;
+        // Cross-node tab: point the left column at that node too, without setNodeSel's restore dance.
+        const node = nodeOf(t.site) || 'local';
+        if (node !== nodeSel) { nodeSel = node; localStorage.setItem('agent_bridge_node', node); }
+        void selectTask({ site: t.site, name: t.name, url: t.url });
+      };
+      return el;
+    }));
+  }
+  // Unread badges from the 2 s status poll only (no per-tab transcript polling): when a site's page
+  // goes busy -> not busy, the pinned tab for the task it was showing gets a badge if inactive.
+  let prevSiteBusy = {};
+  function noteTabActivity(s) {
+    for (const site of Object.keys(s.activity || {})) {
+      const busy = !!s.activity[site]?.busy;
+      const was = prevSiteBusy[site];
+      if (was?.busy && !busy && was.name) {
+        const t = pinnedTabs.find((x) => x.site === site && x.name === was.name);
+        if (t && !(selected && selected.site === site && selected.name === was.name)) tabUnread.add(tabKeyOf(t));
+      }
+      prevSiteBusy[site] = { busy, name: currentName(site) || was?.name || '' };
+    }
+  }
   let overviewHint = '正在读取会话…';
+  renderChatTabs();
   let listVersion = 0;
   async function loadTasks(refresh) {
     const version = ++listVersion;
@@ -830,6 +915,12 @@
         d.onclick = () => selectTask({ site, name: task.name, url: task.url });
         d.tabIndex = 0;
         d.onkeydown = (e) => { if (e.target === d && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); d.click(); } };
+        { const pin = document.createElement('button'); const pinned = isPinned({ site, name: task.name });
+          pin.className = 'pin' + (pinned ? ' pinned' : ''); pin.title = pinned ? '取消钉选 tab' : '钉选为 tab';
+          pin.setAttribute('aria-label', pin.title); pin.setAttribute('aria-pressed', String(pinned));
+          pin.innerHTML = '<svg viewBox="0 0 24 24" fill="' + (pinned ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 3h6l1 7 3 3H5l3-3z"/></svg>';
+          pin.onclick = (ev) => { ev.stopPropagation(); togglePin({ site, name: task.name, url: task.url }); };
+          d.appendChild(pin); }
         if (task.kind !== 'main') {
           const more = document.createElement('button'); more.className = 'more'; more.title = canAny ? '管理这个会话' : '这个站点不支持改名/归档/删除'; more.textContent = '⋯';
           more.onclick = (ev) => { ev.stopPropagation(); openTaskMenu(ev.currentTarget, { site, name: task.name, url: task.url }, caps); };
@@ -886,6 +977,9 @@
     try {
       await api('POST', '/api/session/' + action, { ...t, ...(extra || {}) });
       toast({ rename: '✅ 已改名', archive: '✅ 已归档', unarchive: '✅ 已恢复', delete: '✅ 已删除' }[action] || '✅ 完成');
+      if (action === 'rename' && extra?.newName) { const pt = pinnedTabs.find((x) => tabKeyOf(x) === tabKeyOf(t)); if (pt) { tabUnread.delete(tabKeyOf(pt)); pt.name = extra.newName; saveTabs(); } }
+      if (action === 'archive' || action === 'delete') { pinnedTabs = pinnedTabs.filter((x) => tabKeyOf(x) !== tabKeyOf(t)); tabUnread.delete(tabKeyOf(t)); saveTabs(); }
+      renderChatTabs();
       if (selected && selected.site === t.site && selected.name === t.name && action !== 'rename') showOverview();
       await loadTasks(true);
     } catch (e) { toast('失败：' + e.message, 'error'); }
@@ -1159,13 +1253,14 @@
     $('#taskTitle').textContent = '会话概览'; $('#taskTitle').title = '';
     $('#taskUrl').textContent = $('#taskUrl').title = $('#taskIm').textContent = '';
     renderAgentBar();
+    renderChatTabs();
     renderTasks();
   }
   $('#goHome').onclick = showOverview;
   async function selectTask(t) {
     restoreTask = null;
     $('.col.tx').classList.remove('home');
-    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); renderAgentBar(); renderTasks();
+    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); tabUnread.delete(tabKeyOf(t)); { const pt = pinnedTabs.find((x) => tabKeyOf(x) === tabKeyOf(t)); if (pt && t.url && pt.url !== t.url) { pt.url = t.url; saveTabs(); } } renderAgentBar(); renderChatTabs(); renderTasks();
     const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true };
     renderTx();
     const me = selected, myTx = tx;
@@ -1366,6 +1461,7 @@
     if (DENIED) return;
     try {
       const s = await api('GET', '/api/status'); status = s;
+      noteTabActivity(s); renderChatTabs();
       renderAgentBar();
       $('#hdot').className = 'dot ' + (s.relay?.connected ? 'ok' : 'err');
       $('#runtime').textContent = (s.relay?.connected ? '已连接' : '未连接') + ' · ' + ago(s.uptimeSec);
@@ -1398,7 +1494,7 @@
       if (bkey !== lastBindingsKey) { lastBindingsKey = bkey; renderTasks(); if (selected) $('#taskIm').textContent = imBindingsOf(selected).length ? 'IM：' + imBindingsOf(selected).join(', ') : ''; }
       const ckey = JSON.stringify([s.sites, s.current || {}, s.blocked || {}, s.activity || {}, s.authRequired || {}, !!s.relay?.connected]);
       if (ckey !== lastCurrentKey) { lastCurrentKey = ckey; renderTasks(); }
-    } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; status = null; renderAgentBar(); }
+    } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; status = null; renderAgentBar(); renderChatTabs(); }
   }
   setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 2000); loadStatus();
 
