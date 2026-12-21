@@ -210,7 +210,7 @@ impl Cdp {
 
     fn drop_session(&self, tab: &str) {
         if let Some(s) = self.sessions.lock().get(tab).cloned() {
-            if let Some(mut g) = s.try_lock() { *g = None; }
+            if let Ok(mut g) = s.try_lock() { *g = None; }
         }
     }
 
@@ -318,7 +318,8 @@ impl Cdp {
 
     pub async fn reopen(&self, opts: TabOpts) -> Result<()> {
         self.tab_opts.lock().insert(opts.id.clone(), opts.clone());
-        if let Some(id) = self.targets.lock().remove(&opts.id) {
+        let old = self.targets.lock().remove(&opts.id);
+        if let Some(id) = old {
             self.drop_session(&opts.id);
             self.close_target(&id).await;
         }
@@ -405,7 +406,7 @@ impl Cdp {
             self.refs.lock().insert(tab.to_string(), refs.into_iter().collect());
             text
         });
-        self.trace("snapshot", t0, &out.clone().map(Value::String));
+        self.trace("snapshot", t0, &out.as_ref().map(|t| Value::String(t.clone())).map_err(|e| anyhow!("{e}")));
         out
     }
 
