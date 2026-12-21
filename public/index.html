@@ -834,7 +834,7 @@
 
   // ---- transcript ----
   const convEl = $('#conv');
-  const txKey = (t) => `agent_bridge_tx8_${t.site}_${t.name}`; // v8: message ids are the sites' own ids (muse data-message-id / hark data-bubble-id), so v7 content-hash ids never overlap -> the merge would have doubled every message; v1-v7 caches are ignored
+  const txKey = (t) => `agent_bridge_tx9_${t.site}_${t.name}`; // v9: message ids are 64-bit hashes of the sites' own ids (v8 was 32-bit), so older caches never overlap -> the merge would double every message; v1-v8 caches are ignored
   let tx = { messages: [], hasMoreOlder: true, showing: true, loading: false, stick: true };
   // Sends awaiting a reply: task key -> { text, at }. Drives transcript polling and the typing indicator.
   const awaiting = new Map();
@@ -845,7 +845,7 @@
   const cachePut = (t) => localStorage.setItem(txKey(t), JSON.stringify({ messages: tx.messages.slice(-300), hasMoreOlder: tx.hasMoreOlder, at: Date.now() }));
   const cacheGet = (t) => { try { return JSON.parse(localStorage.getItem(txKey(t)) || 'null'); } catch { return null; } };
   // One-time: forget transcripts cached under an older id scheme (see txKey).
-  if (!localStorage.getItem('agent_bridge_tx8_purged')) { Object.keys(localStorage).filter((k) => /^agent_bridge_tx[0-7]_/.test(k)).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('agent_bridge_tx8_purged', '1'); }
+  if (!localStorage.getItem('agent_bridge_tx9_purged')) { Object.keys(localStorage).filter((k) => /^agent_bridge_tx[0-8]_/.test(k)).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('agent_bridge_tx9_purged', '1'); }
   function renderTx() {
     if (!selected) return;
     const t = selected;
