@@ -3,7 +3,8 @@
 use crate::browse::Browse;
 use crate::pages::Pages;
 use crate::types::*;
-use anyhow::Result;
+use anyhow::{bail, Result};
+use serde_json::Value;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -36,6 +37,22 @@ pub trait SiteAdapter: Send + Sync {
     async fn activity(&self) -> Result<Activity>;
     /// Probe the page with a tiny eval; anything but a prompt answer reopens the tab.
     async fn recover(&self) -> Result<()>;
+    /// Fail with a clear message when the tab is visible but has no layout. A tab opened while its window was
+    /// minimized stays 0x0 even after the window is restored (Chromium never lays out a background tab it created
+    /// iconic) — every real-input call then fails with the relay's misleading "X is on top of it", and a reload
+    /// does not help; only closing the tab and letting ensure_tab open it again does. Call it right after
+    /// ensure_tab, before the first composer wait.
+    async fn require_layout(&self, ctx: &AdapterContext, opts: crate::browse::TabOpts) -> Result<()> {
+        let tab = ctx.tab_id.clone();
+        if viewport_width(ctx, &tab).await != "0" { return Ok(()); }
+        // Close and open again: a tab created while the window was iconic never gets a layout, but one opened in a
+        // restored window does. If the window is STILL minimized the fresh tab is 0x0 too and that is the user's
+        // to fix — say so instead of letting every real-input call fail with the relay's "X is on top of it".
+        (ctx.log)(format!("{}: tab {} has no layout (browser window minimized when it was opened); reopening", ctx.site, tab));
+        ctx.browse.reopen(opts).await?;
+        if viewport_width(ctx, &tab).await == "0" { bail!("{}: tab {} has no layout - the {} window is minimized; restore it and retry", ctx.site, tab, ctx.browser.as_deref().unwrap_or("browser")); }
+        Ok(())
+    }
     /// The task the tab currently shows.
     async fn current_task(&self) -> Result<Option<Task>>;
     async fn list_tasks(&self) -> Result<Vec<Task>>;
@@ -200,4 +217,9 @@ pub fn parse_display_time_d(text: &str, date_text: &str) -> (String, String, Opt
     if month >= 0 && dt.timestamp_millis() > now_ms + 86_400_000 { dt = dt.with_year(y - 1).unwrap_or(dt); }
     if month < 0 && dt.timestamp_millis() > now_ms + 3_600_000 { dt = dt - chrono::Duration::days(1); }
     (fmt_date(dt), fmt_clock(dt), Some(dt.timestamp_millis()))
+}
+
+/// `innerWidth` of the tab as a string ("" when the eval itself failed).
+pub async fn viewport_width(ctx: &AdapterContext, tab: &str) -> String {
+    ctx.browse.eval(tab, "String(innerWidth)").await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Config {
     pub relay: Option<String>,
     pub relay_token: Option<String>,
@@ -13,6 +13,10 @@ pub struct Config {
     pub group: Option<String>,
     pub tabs: BTreeMap<String, String>,
     pub browsers: BTreeMap<String, BrowserConfig>,
+    /// Browser for sites WITHOUT an `@browser` suffix (`edge`, or `helium-this-computer`). Unset = the relay's default
+    /// browser, which is whichever extension paired first — fine on a single-browser machine, wrong on a two-browser
+    /// one where the tab ids would then be created in the second browser.
+    pub default_browser: Option<String>,
     pub default_task: Option<DefaultTask>,
     pub tracker: Option<TrackerCfg>,
     pub channels: Option<ChannelsCfg>,
@@ -22,7 +26,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct BrowserConfig {
     pub connect: Option<bool>,
 }
@@ -34,7 +38,7 @@ pub struct DefaultTask {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct TrackerCfg {
     pub poll_ms: u64,
     pub quiet_polls: u32,
@@ -42,12 +46,12 @@ pub struct TrackerCfg {
 }
 impl Default for TrackerCfg {
     fn default() -> Self {
-        Self { poll_ms: 3000, quiet_polls: 3, timeout_ms: 600_000 }
+        Self { poll_ms: 1500, quiet_polls: 3, timeout_ms: 600_000 }
     }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ChannelsCfg {
     pub console: Option<Enabled>,
     pub feishu: Option<serde_json::Value>,
@@ -56,7 +60,7 @@ pub struct ChannelsCfg {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Enabled {
     pub enabled: Option<bool>,
 }
@@ -74,7 +78,7 @@ impl Default for NotifyCfg {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct WebCfg {
     pub enabled: Option<bool>,
     pub host: Option<String>,
@@ -102,5 +106,45 @@ impl Config {
     /// Site keys in config order: the `tabs` map keys (hark, muse, site@browser …).
     pub fn sites(&self) -> Vec<String> {
         self.tabs.keys().cloned().collect()
+    }
+}
+
+impl Config {
+    /// Relay browser id for a site: its own suffix, else `defaultBrowser`, else None (= relay default). The suffix
+    /// `name-this-computer` means the relay's `name-<COMPUTERNAME lowercase>`.
+    pub fn browser_id_for(&self, site: &str) -> Option<String> {
+        let raw = crate::types::browser_of(site).map(|b| b.to_string()).or_else(|| self.default_browser.clone())?;
+        let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default().to_lowercase();
+        // The relay names a browser `<product>-<machine>` (edge-dell, helium-dell). Config may give the product
+        // (`edge`, `helium-this-computer`) or the full id (`edge-dell`); only the former gets the host appended.
+        let name = raw.strip_suffix("-this-computer").unwrap_or(&raw).to_string();
+        Some(if name.ends_with(&format!("-{host}")) { name } else { format!("{name}-{host}") })
+    }
+}
+
+/// Relay tab ids must be slugs (lowercase letters, digits, dashes, <= 64). Site keys are unique, so the slug of
+/// the site key is a unique tab id: `muse@helium-this-computer` -> `muse-helium-this-computer`.
+pub fn site_slug(site: &str) -> String {
+    let mut s: String = site.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    while s.contains("--") { s = s.replace("--", "-"); }
+    s.trim_matches('-').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn yaml_keys_are_camel_case_and_reach_the_structs() {
+        // Before rename_all, defaultTask / pollMs / quietPolls were silently None and fell back to hard-coded
+        // defaults that happened to match; defaultBrowser then made the Edge sites land in Helium.
+        let c = Config::load(&std::path::PathBuf::from("../../config.yaml")).expect("config.yaml");
+        assert_eq!(c.default_browser.as_deref(), Some("edge"));
+        assert_eq!(c.default_task.as_ref().map(|d| c.default_task.as_ref().unwrap().site.as_str()), Some("hark"));
+        let t = c.tracker(); assert_eq!((t.poll_ms, t.quiet_polls, t.timeout_ms), (1500, 3, 600_000));
+        assert_eq!(c.browser_id_for("muse"), Some(format!("edge-{}", std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase())));
+        assert_eq!(c.browser_id_for("muse@edge-dell").as_deref(), Some("edge-dell"));
+        assert_eq!(c.browser_id_for("muse@helium-this-computer"), Some(format!("helium-{}", std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase())));
+        assert_eq!(site_slug("muse@helium-this-computer"), "muse-helium-this-computer");
+        assert_eq!(site_slug("hark"), "hark");
     }
 }

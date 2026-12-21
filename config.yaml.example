@@ -4,6 +4,8 @@
 relay: http://127.0.0.1:19988        # OpenCode Browse relay（默认 19988）
 # relayToken: <relay-token>          # 默认读 ~/.local/share/browse/relay-token
 group: hark-muse                     # Browse 标签页分组名
+# 无后缀站点所在的浏览器（不填 = relay 默认浏览器；双浏览器机器请显式写，如 edge）
+defaultBrowser: edge
 tabs:
   hark: hark                         # Browse 命名标签（/tasks 与发送都走它）
   muse: muse

@@ -88,15 +88,19 @@ async fn run() -> Result<()> {
     let log = { let base = log_fn(); Arc::new(move |m: String| { base(m.clone()); bus_for_log.log("debug", m); }) as Arc<dyn Fn(String) + Send + Sync> };
     let mut adapters: HashMap<String, Arc<dyn SiteAdapter>> = HashMap::new();
     let mut sites_out = Vec::new();
-    for (site, tab) in &cfg.tabs {
-        let family = types::family_of(site);
+    // The relay keys its tab registry by tab id ALONE and only accepts slug ids: `tabs new {id: muse, browser:
+    // edge-dell}` returns whatever tab owns `muse` in ANY browser (existed: true) and never creates one in Edge.
+    // That is how the Edge sites ended up "relay error": an unscoped ensure_tab had created `muse` in Helium (the
+    // relay's default browser) and Edge could never claim the id. Relay ids are therefore the slug of the site key
+    // (unique by construction) and every call carries the browser from config (`defaultBrowser` / site suffix).
+    let tab_ids: Vec<(String, String)> = cfg.tabs.iter().map(|(s, _)| (s.clone(), config::site_slug(s))).collect();
+    for (site, tab) in tab_ids {
+        let family = types::family_of(&site);
         // Browser id for the relay: a config suffix `helium-this-computer` means "browser helium on this machine";
-        // the relay names browsers `<name>-<COMPUTERNAME lowercase>` (helium-dell). Resolve it against the relay's
-        // own browser list, and fall back to that pattern. Sites without a suffix use the relay's default browser
-        // EXPLICITLY: two browsers may share a tab id (muse in Edge, muse-he in Helium) and a bare id resolves to
-        // whichever browser claimed it first — after a browser restart that is the wrong one ("relay error").
-        let browser = browse::config_browser_id(site);
-        browse.register_browser(tab, browser.clone());
+        // the relay names browsers `<name>-<COMPUTERNAME lowercase>` (helium-dell). Sites without a suffix use the
+        // relay's default browser EXPLICITLY (resolved on first call), so that every tab call is scoped.
+        let browser = cfg.browser_id_for(&site);
+        browse.register_browser(&tab, browser.clone());
         let ctx = AdapterContext { browse: browse.clone(), pages: pages.clone(), group: cfg.group().to_string(), browser: browser.clone(), site: site.clone(), tab_id: tab.clone(), log: log.clone() };
         let a: Arc<dyn SiteAdapter> = match family { "hark" => hark::HarkAdapter::new(ctx), _ => muse::MuseAdapter::new(ctx) };
         adapters.insert(site.clone(), a);

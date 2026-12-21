@@ -464,15 +464,3 @@ pub fn ref_of_re(outline: &str, role: &str, re: &regex::Regex) -> Option<String>
 pub fn describe_error(e: &anyhow::Error) -> String {
     e.to_string()
 }
-
-/// The relay's browser id for a config site key. Suffix `helium-this-computer` -> `helium-<COMPUTERNAME lowercase>`
-/// (the relay names browsers `<name>-<host>`); any other suffix is taken as the id itself. No suffix = None, and
-/// `call` then scopes to the relay's DEFAULT browser (cached from the relay status once it is up) so that a tab id
-/// shared with a second browser cannot be resolved to the wrong one.
-pub fn config_browser_id(site: &str) -> Option<String> {
-    let b = crate::types::browser_of(site)?;
-    if let Some(name) = b.strip_suffix("-this-computer") {
-        let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default().to_lowercase();
-        Some(format!("{name}-{host}"))
-    } else { Some(b.to_string()) }
-}

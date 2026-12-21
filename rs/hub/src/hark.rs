@@ -107,6 +107,7 @@ impl SiteAdapter for HarkAdapter {
     async fn ensure_ready(&self) -> Result<()> {
         let opts = self.tab_opts();
         self.ctx.browse.ensure_tab(opts.clone()).await?;
+        Self::require_layout(&self, &self.ctx, opts.clone()).await?;
         // The SPA occasionally lands in a half-rendered state (no composer): one reload fixes it. A page that is
         // still loading (a navigation we just started) is left alone.
         if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 45_000).await {

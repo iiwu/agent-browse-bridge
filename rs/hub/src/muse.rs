@@ -253,6 +253,7 @@ impl SiteAdapter for MuseAdapter {
     async fn ensure_ready(&self) -> Result<()> {
         let opts = self.tab_opts();
         self.ctx.browse.ensure_tab(opts.clone()).await?;
+        Self::require_layout(&self, &self.ctx, opts.clone()).await?;
         if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 45_000).await {
             // A thread that is archived (or otherwise read-only) renders without a composer, and a reload cannot
             // fix that: go back to Main chat so the next action has a usable page.
