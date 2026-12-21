@@ -209,18 +209,19 @@ pub fn fmt_date(d: chrono::DateTime<chrono::Local>) -> String {
     if d.year() == now.year() { d.format("%b %-d").to_string() } else { d.format("%b %-d, %Y").to_string() }
 }
 
-/// Stable hash id (hashId): FNV-1a over UTF-16 code units, base36 — identical to the TS implementation so message
-/// ids (and therefore the console's localStorage caches) stay the same across the two hubs.
+/// Stable hash id: 64-bit FNV-1a over UTF-16 code units, base36. Was 32-bit (identical to the old TS hub);
+/// widened because message ids are now hashes of the sites' native ids and a 32-bit space collides at
+/// birthday scale (~65k messages) inside long transcripts. Console caches are versioned (tx9) for the change.
 pub fn hash_id(s: &str) -> String {
-    let mut h: u32 = 2_166_136_261;
+    let mut h: u64 = 14_695_981_039_346_656_037;
     for u in s.encode_utf16() {
-        h ^= u as u32;
-        h = h.wrapping_mul(16_777_619);
+        h ^= u as u64;
+        h = h.wrapping_mul(1_099_511_628_211);
     }
     to_base36(h)
 }
 
-fn to_base36(mut n: u32) -> String {
+fn to_base36(mut n: u64) -> String {
     const D: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     if n == 0 {
         return "0".into();
