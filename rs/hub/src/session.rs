@@ -39,11 +39,16 @@ pub struct Sessions {
     sig: Mutex<HashMap<String, String>>,
     open_seq: Mutex<HashMap<SiteId, u64>>,
     activity_cache: Mutex<HashMap<SiteId, (Instant, Activity)>>,
+    /// Whole-map current-task cache (5 s): status polls every 2 s, the showing task changes only on open/create.
+    current_cache: Mutex<Option<(Instant, HashMap<SiteId, Option<Task>>)>>,
+    prevent_sleep: bool,
 }
 
 impl Sessions {
-    pub fn new(hub: Arc<Hub>) -> Arc<Self> {
-        Arc::new(Sessions { hub, task_cache: Mutex::new(HashMap::new()), listing: Mutex::new(HashMap::new()), sig: Mutex::new(HashMap::new()), open_seq: Mutex::new(HashMap::new()), activity_cache: Mutex::new(HashMap::new()) })
+    pub fn new(hub: Arc<Hub>) -> Arc<Self> { Self::with_prevent_sleep(hub, true) }
+
+    pub fn with_prevent_sleep(hub: Arc<Hub>, prevent_sleep: bool) -> Arc<Self> {
+        Arc::new(Sessions { hub, task_cache: Mutex::new(HashMap::new()), listing: Mutex::new(HashMap::new()), sig: Mutex::new(HashMap::new()), open_seq: Mutex::new(HashMap::new()), activity_cache: Mutex::new(HashMap::new()), current_cache: Mutex::new(None), prevent_sleep })
     }
 
     /// Tasks of one site; served from cache for 60 s unless `refresh`. Concurrent refreshes share one page read.
@@ -76,9 +81,13 @@ impl Sessions {
     }
 
     pub async fn task_lists(&self, refresh: bool) -> TaskList {
-        let mut out = TaskList::new();
-        for site in self.hub.sites() { let e = self.task_list(&site, refresh).await; out.insert(site, e); }
-        out
+        // Sites are independent tabs: list them concurrently instead of serially (a slow site used to delay
+        // every site after it; per-tab relay calls still serialize inside browse).
+        let pairs: Vec<(SiteId, TaskListEntry)> = futures::future::join_all(self.hub.sites().into_iter().map(|site| async move {
+            let e = self.task_list(&site, refresh).await;
+            (site, e)
+        })).await;
+        pairs.into_iter().collect()
     }
 
     /// What each site instance is doing right now, read-only page evals cached 1.5 s (the console polls status every 2 s).
@@ -91,11 +100,11 @@ impl Sessions {
             let a = self.hub.adapter(&site).ok();
             futs.push((site, a));
         }
-        let mut set: Vec<(SiteId, Activity)> = Vec::new();
-        for (site, a) in futs {
+        // Sites are independent tabs: probe them concurrently (per-tab relay calls still serialize in browse).
+        let set: Vec<(SiteId, Activity)> = futures::future::join_all(futs.into_iter().map(|(site, a)| async move {
             let act = match a { Some(a) => match tokio::time::timeout(Duration::from_secs(4), a.activity()).await { Ok(Ok(v)) => v, _ => self.activity_cache.lock().get(&site).map(|(_, x)| x.clone()).unwrap_or_default() }, None => Activity::default() };
-            set.push((site, act));
-        }
+            (site, act)
+        })).await;
         for (site, mut act) in set {
             if let Some(b) = &act.blocked { act.blocked = Some(dedupe_blocked(b)); }
             self.activity_cache.lock().insert(site.clone(), (Instant::now(), act.clone()));
@@ -109,16 +118,23 @@ impl Sessions {
     }
 
     pub async fn current(&self) -> HashMap<SiteId, Option<Task>> {
-        let mut out = HashMap::new();
-        for site in self.hub.sites() {
+        if let Some((at, m)) = self.current_cache.lock().as_ref() {
+            if at.elapsed() < Duration::from_secs(5) { return m.clone(); }
+        }
+        // Sites in parallel: each leg is a page eval on its own tab.
+        let pairs: Vec<(SiteId, Option<Task>)> = futures::future::join_all(self.hub.sites().into_iter().map(|site| async move {
             // hark maps a project uuid to its name only after a listing (a cheap DOM read, no navigation).
             if family_of(&site) == "hark" { let _ = tokio::time::timeout(Duration::from_secs(3), self.tasks(&site, false)).await; }
             let a = self.hub.adapter(&site).ok();
             let t = match a { Some(a) => tokio::time::timeout(Duration::from_secs(6), a.current_task()).await.ok().and_then(|r| r.ok()).flatten(), None => None };
-            out.insert(site, t);
-        }
+            (site, t)
+        })).await;
+        let out: HashMap<SiteId, Option<Task>> = pairs.into_iter().collect();
+        *self.current_cache.lock() = Some((Instant::now(), out.clone()));
         out
     }
+
+    fn drop_current_cache(&self) { *self.current_cache.lock() = None; }
 
     async fn resolve(&self, r: &TaskRef) -> Result<(Task, Arc<dyn SiteAdapter>)> {
         let adapter = self.hub.adapter(&r.site)?;
@@ -165,6 +181,7 @@ impl Sessions {
         // read() probes the page once (url/activity/signature) and reads the transcript. The URL it reports is where
         // open_task navigated — remember it so a later open by name skips the task listing.
         let out = self.read(r).await?;
+        self.drop_current_cache();
         if out.showing && !out.url.is_empty() {
             let mut c = self.task_cache.lock();
             if let Some((_, tasks)) = c.get_mut(&r.site) { if let Some(x) = tasks.iter_mut().find(|t| t.name == task.name) { x.url = Some(out.url.clone()); } }
@@ -221,6 +238,8 @@ impl Sessions {
         let text2 = text.to_string();
         let files2 = files.clone();
         let chat_key2 = chat_key.clone();
+        // Hold the machine awake for the whole send+wait (released on drop, including error paths).
+        let _wake = crate::hub::WakeGuard::acquire(self.prevent_sleep);
         let (reply, timed_out) = self.hub.with_site(&r.site, |a| async move {
             a.ensure_ready().await?;
             a.open_task(&task).await?;
@@ -283,6 +302,7 @@ impl Sessions {
         if !a.caps().create { bail!("[{}] 不支持新建会话", site); }
         let task = self.hub.with_site(site, |a| async move { a.create_task().await }, None).await?;
         self.task_cache.lock().remove(site);
+        self.drop_current_cache();
         Ok(task)
     }
     pub async fn rename(&self, r: &TaskRef, name: &str) -> Result<()> {

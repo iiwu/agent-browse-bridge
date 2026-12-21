@@ -19,7 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::update;
 use std::{env, thread};
 
-const HEALTH_MS: u64 = 30_000;
+// 10 s (was 30 s): a hung hub is detected and restarted up to 20 s sooner; the check is one loopback GET.
+const HEALTH_MS: u64 = 10_000;
 const FAILS_BEFORE_KILL: u32 = 3;
 const LOCK_PORT: u16 = 3221;
 

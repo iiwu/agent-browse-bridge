@@ -176,15 +176,21 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             if !deps.hub.sites().iter().any(|s| s == site) { return Ok(eresp(StatusCode::BAD_REQUEST, "unknown site")); }
             return Ok(jresp(StatusCode::OK, serde_json::to_value(deps.sessions.task_list(site, refresh).await).unwrap_or(Value::Null)));
         }
-        let mut lists = deps.sessions.task_lists(refresh).await;
+        // Local sites and peers concurrently; one request per peer. The old cached-first dance cost a cold
+        // peer two round trips, and the peer's own /api/tasks already serves its 60 s task cache, so asking
+        // directly is one trip and never staler than the cached answer was.
         // Peers' sites appear with a node suffix (muse@helium@<node>); an unreachable peer yields an error entry, never a hang.
-        for p in deps.fed.peers() {
-            // Peers' cached lists first (no page reads, instant); a cold peer answers empty, then we ask once for the real list.
-            let timeout = std::time::Duration::from_secs(45);
-            let got = match deps.fed.call_timeout(&p.node, "GET", "tasks?cached=1", None, Some(timeout)).await {
-                Ok(v) if v.as_object().map(|m| m.values().any(|e| e["tasks"].as_array().map(|a| !a.is_empty()).unwrap_or(false))).unwrap_or(false) => Ok(v),
-                _ => deps.fed.call_timeout(&p.node, "GET", "tasks", None, Some(timeout)).await,
-            };
+        let (mut lists, peer_results) = futures::future::join(
+            deps.sessions.task_lists(refresh),
+            futures::future::join_all(deps.fed.peers().into_iter().map(|p| {
+                let fed = deps.fed.clone();
+                async move {
+                    let got = fed.call_timeout(&p.node, "GET", "tasks", None, Some(std::time::Duration::from_secs(45))).await;
+                    (p, got)
+                }
+            })),
+        ).await;
+        for (p, got) in peer_results {
             match got {
                 Ok(v) => {
                     if let Some(m) = v.as_object() {
@@ -420,9 +426,10 @@ fn mask_secrets(v: &mut Value) {
 }
 
 async fn status(deps: &WebDeps) -> Value {
-    let relay = deps.browse.status().await;
-    let current = deps.sessions.current().await;
-    let activities = deps.sessions.activities().await;
+    // The three legs are independent (relay state / current tasks / activity); run them concurrently
+    // instead of serially. Per-tab relay calls still serialize inside browse, so this mainly overlaps
+    // relay status with page evals and sites with each other.
+    let (relay, current, activities) = tokio::join!(deps.browse.status(), deps.sessions.current(), deps.sessions.activities());
     let blocked: Value = activities.iter().map(|(k, v)| (k.clone(), json!(v.blocked.clone().unwrap_or_default()))).collect::<serde_json::Map<String, Value>>().into();
     let caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"create": c.create, "rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
     let sites: Vec<Value> = deps.sites.iter().map(|(s, t, b)| json!({"site": s, "tab": t, "browser": b})).collect();
@@ -438,6 +445,7 @@ async fn status(deps: &WebDeps) -> Value {
         "tracker": {"pollMs": deps.hub.tracker.poll_ms, "quietPolls": deps.hub.tracker.quiet_polls, "timeoutMs": deps.hub.tracker.timeout_ms},
         "current": current,
         "activity": activities,
+        "authRequired": deps.hub.auth_required(),
         "blocked": blocked,
         "caps": caps,
         "sites": sites,

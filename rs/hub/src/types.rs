@@ -65,6 +65,8 @@ pub struct PageState {
     pub len: usize,
     pub busy: bool,
     pub approval: Option<ApprovalRequest>,
+    /// Transcript signature computed in the same eval (send confirmation used to pay a second eval for it).
+    pub sig: String,
 }
 
 /// What each site instance is doing right now (Activity).

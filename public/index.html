@@ -1281,6 +1281,12 @@
       $('#hdot').className = 'dot ' + (s.relay?.connected ? 'ok' : 'err');
       $('#runtime').textContent = (s.relay?.connected ? '已连接' : '未连接') + ' · ' + ago(s.uptimeSec);
       paintVersion(s.version);
+      // Persistent banner while a site page sits on a login screen (heartbeat ping: no composer + login URL).
+      { const auth = Object.keys(s.authRequired || {}).filter((k) => s.authRequired[k]);
+        let el = document.getElementById('authBanner');
+        if (auth.length) { if (!el) { el = document.createElement('div'); el.id = 'authBanner'; el.className = 'banner error'; $('#notices').prepend(el); }
+          el.textContent = auth.join('、') + ' 站点需重新登录（页面停在登录界面，发送会失败）'; }
+        else if (el) el.remove(); }
       setText($('#cfgpath'), s.configPath);
       const r = s.relay || {};
       setHtml($('#relay'), esc(`${r.connected ? '已连接' : '未连接'} · ${r.relay?.endpoint ?? '-'} · 扩展 ${r.extension?.version ?? '-'} · 浏览器 ${r.extension?.browserConnected ? (r.extension.browsers || []).map((b) => (typeof b === 'string' ? b : b.id || b.name || JSON.stringify(b))).join(', ') : '-'}`) + (r.error ? `<div style="color:var(--err)">${esc(r.error)}</div>` : ''));

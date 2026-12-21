@@ -26,6 +26,8 @@ pub struct Config {
     /// Page heartbeat interval in seconds (read-only eval per managed tab, keeps the page from being
     /// discarded by the browser while idle). Default 60; 0 disables.
     pub heartbeat_seconds: Option<u64>,
+    /// Keep Windows awake while an ask waits for its reply (SetThreadExecutionState). Default true.
+    pub prevent_sleep: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

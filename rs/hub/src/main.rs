@@ -139,7 +139,7 @@ async fn run() -> Result<()> {
             }
         });
     }
-    let sessions = session::Sessions::new(hub.clone());
+    let sessions = session::Sessions::with_prevent_sleep(hub.clone(), cfg.prevent_sleep.unwrap_or(true));
     // Federation: this node's id and the peers it is paired with (root/.runtime/node.id, peers.json).
     let fed = federate::Federate::load(&root)?;
     (log)(format!("federation node {} ({})", fed.node_info().id, fed.node_info().name));
@@ -185,9 +185,20 @@ async fn run() -> Result<()> {
                         }
                         // max_wait 1 ms: never queue behind a send; a busy site is awake by definition.
                         let b = browse.clone(); let t = tab.clone();
-                        let pinged = hub.with_site(&site, |_a| async move { b.ping(&t).await.map(|_| ()) }, Some(1)).await;
+                        let pinged = hub.with_site(&site, |_a| async move { b.ping(&t).await }, Some(1)).await;
                         match pinged {
-                            Ok(()) => { state.insert(site, (0, now + Duration::from_secs(seconds))); }
+                            Ok(v) => {
+                                // "<readyState>:<composer?>:<url>": no composer on a login-ish URL means the
+                                // session expired — flag it for the console banner instead of failing sends later.
+                                let raw = v.as_str().map(|x| x.to_string()).or_else(|| v.as_object().and_then(|o| o.get("value")).and_then(|x| x.as_str()).map(|x| x.to_string())).unwrap_or_default();
+                                let mut parts = raw.splitn(3, ':');
+                                let _ready = parts.next();
+                                let composer = parts.next() == Some("true");
+                                let url = parts.next().unwrap_or("").to_ascii_lowercase();
+                                let loginish = ["login", "signin", "sign-in", "oauth", "/auth", "accounts."].iter().any(|k| url.contains(k));
+                                hub.set_auth_required(&site, !composer && loginish);
+                                state.insert(site, (0, now + Duration::from_secs(seconds)));
+                            }
                             Err(e) if e.to_string().contains("正忙") => {
                                 state.insert(site, (fails, now + Duration::from_secs(seconds)));
                             }

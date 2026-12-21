@@ -56,6 +56,7 @@ struct StateRaw {
     typing: bool,
     statuses: Vec<String>,
     approval: Option<Value>,
+    #[serde(default)] sig: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -86,8 +87,16 @@ impl MuseAdapter {
     fn choices(&self) -> Result<Arc<String>> { self.base().page_raw("_shared/_choices") }
 
     async fn wait_composer(&self) -> Result<()> {
-        let b = self.base();
-        b.wait_for(|| async { Ok(ref_of(&self.ctx.browse.snapshot(&self.ctx.tab_id).await?, "textbox", "Message").is_some()) }, 30_000, false).await?;
+        // Eval poll instead of a full snapshot every 250 ms (the accessibility tree is the expensive call).
+        // Every ~5 s also try the old snapshot check, so a composer-selector change degrades to slow, not broken.
+        let tries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.base().wait_for(|| async {
+            let n = tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let hit = self.ctx.browse.eval(&self.ctx.tab_id, r#"!!document.querySelector('[data-hatch-composer-root] textarea, textarea[aria-label="Message"], [role="textbox"][aria-label="Message"]')"#).await.map(|v| v.as_bool().unwrap_or(false)).unwrap_or(false);
+            if hit { return Ok(true); }
+            if n % 20 == 0 { return Ok(ref_of(&self.ctx.browse.snapshot(&self.ctx.tab_id).await?, "textbox", "Message").is_some()); }
+            Ok(false)
+        }, 30_000, false).await?;
         Ok(())
     }
 
@@ -205,8 +214,11 @@ impl MuseAdapter {
             r#"(() => {{
       {CHOICES}
       const kids = messageRows();
-      const parts = kids.map((k) => {{ const t = textOf(k); const cards = k.getAttribute('data-message-role') === 'user' ? [...k.querySelectorAll('button[aria-label][class*="hatch-chat-groupable-bubble"]')] : []; const labels = cards.map((x) => x.getAttribute('aria-label') || '').filter(Boolean).join(' '); return labels ? t + ' ' + labels : t; }});
-      const raw = parts.join(' ');
+      // Incremental: textOf() walks every text node of a row, so only materialize rows we actually inspect —
+      // user rows scanning backwards from the tail (stopping at the match) plus the reply rows after it.
+      // A long transcript used to pay a full text extraction of every message on every tracker poll.
+      const parts = new Array(kids.length);
+      const part = (i) => {{ if (parts[i] === undefined) {{ const k = kids[i]; const t = textOf(k); const cards = k.getAttribute('data-message-role') === 'user' ? [...k.querySelectorAll('button[aria-label][class*="hatch-chat-groupable-bubble"]')] : []; const labels = cards.map((x) => x.getAttribute('aria-label') || '').filter(Boolean).join(' '); parts[i] = labels ? t + ' ' + labels : t; }} return parts[i]; }};
       const tokens = {USER}.replace(/\s+/g, ' ').trim().split(' ');
       const isUser = (k) => k.getAttribute('data-message-role') === 'user' || /(^|\s)You:/.test(k.textContent || '');
       let start = 0;
@@ -214,13 +226,16 @@ impl MuseAdapter {
       if (base) {{ const bi = kids.findIndex((k) => k.getAttribute('data-message-id') === base); start = bi >= 0 ? bi + 1 : 0; }}
       let sawUser = false;
       let after = '';
+      // len = matched user row + reply segment only (was: whole transcript). wait_reply only compares it for
+      // stability across polls, and the tail segment is exactly what grows while the reply streams.
+      let len = 0;
       for (let i = kids.length - 1; i >= start; i--) {{
         if (!isUser(kids[i])) continue;
         let pos = 0;
         let end = tokens.every((t) => !t) ? 0 : -1;
         for (const tk of tokens) {{
           if (!tk) continue;
-          const at = parts[i].indexOf(tk, pos);
+          const at = part(i).indexOf(tk, pos);
           if (at < 0) {{ end = -1; break; }}
           pos = at + tk.length;
           end = pos;
@@ -228,17 +243,20 @@ impl MuseAdapter {
         if (end < 0) continue;
         sawUser = true;
         const rest = [];
-        for (let j = i + 1; j < kids.length && !isUser(kids[j]); j++) rest.push(parts[j]);
+        len = part(i).length;
+        for (let j = i + 1; j < kids.length && !isUser(kids[j]); j++) {{ rest.push(part(j)); len += part(j).length; }}
         after = rest.filter((x) => x && x.trim()).join(' ');
         break;
       }}
+      // Same value signature() returns, computed here so send confirmation needs one eval, not two.
+      const sig = (() => {{ if (!document.querySelector('[role=log]')) return ''; const h = (str) => {{ let x = 2166136261; for (let i = 0; i < str.length; i++) {{ x ^= str.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; }} return x.toString(36); }}; const tail = kids.slice(-3).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim()).join(String.fromCharCode(1)); const last = kids[kids.length - 1]; return kids.length + '|' + h(tail) + '|' + (last ? (last.getAttribute('data-message-id') || '') : ''); }})();
       const stop = [...document.querySelectorAll('button')].some(b => /^(stop|cancel|stop generating|stop response|stop streaming)\b/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
       const typing = !!document.querySelector('[data-testid="hatch-chat-typing-indicator"]');
       const stEls = [...document.querySelectorAll('[role=status]')].filter((s) => s.getAttribute('data-hatch-connection-status-announcer') !== 'true');
       const statuses = stEls.map(s => (s.textContent || '').trim()).filter(t => t && !/^loading (side chats|options|attachment|formatted message)/i.test(t));
       const loadingOptions = stEls.some((s) => /^loading options/i.test((s.textContent || '').trim()));
       const approval = stop || typing || loadingOptions ? null : openChoice();
-      return JSON.stringify({{ url: location.href, len: raw.length, sawUser, after, stop, typing, statuses, approval }});
+      return JSON.stringify({{ url: location.href, len, sawUser, after, stop, typing, statuses, approval, sig }});
     }})()"#,
             CHOICES = choices,
             USER = json!(user_text),
@@ -263,9 +281,19 @@ impl SiteAdapter for MuseAdapter {
             let n = self.ctx.browse.prune_duplicates(&self.ctx.tab_id, self.ctx.browser.as_deref(), "muse.ai", &self.ctx.group).await.unwrap_or(0);
             if n > 0 { (self.ctx.log)(format!("{}: closed {n} duplicate tab(s) in {}", self.ctx.site, self.ctx.browser.as_deref().unwrap_or("the browser"))); }
         }
+        // Wake probe: a tab used before but now unresponsive (discarded/frozen by the browser, renderer hung)
+        // would otherwise burn the whole 45 s + reload + 30 s chain below. One 8 s ping up front; on failure
+        // reopen the tab immediately and go straight to the shorter composer wait. A never-used tab skips the
+        // probe (ensure_tab creates it fresh).
+        let mut reopened = false;
+        if self.ctx.browse.last_call(&self.ctx.tab_id).is_some() && self.ctx.browse.ping(&self.ctx.tab_id).await.is_err() {
+            (self.ctx.log)(format!("{}: wake probe failed, reopening tab", self.ctx.site));
+            self.ctx.browse.reopen(opts.clone()).await?;
+            reopened = true;
+        }
         self.ctx.browse.ensure_tab(opts.clone()).await?;
         Self::require_layout(&self, &self.ctx, opts.clone()).await?;
-        if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 45_000).await {
+        if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, if reopened { 30_000 } else { 45_000 }).await {
             // A thread that is archived (or otherwise read-only) renders without a composer, and a reload cannot
             // fix that: go back to Main chat so the next action has a usable page.
             if self.base().url().await?.contains("/thread/") {
@@ -436,19 +464,29 @@ impl SiteAdapter for MuseAdapter {
         if text.trim().is_empty() {
             // Attachments only: muse shows a "Send" button once the composer has content.
             let id = self.last_user_id().await; *self.baseline.lock() = id;
+            let before = self.signature().await.unwrap_or_default();
             let clicked = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const b = document.querySelector('button[aria-label="Send"]'); if (!b || b.disabled) return 'no-send'; b.click(); return 'ok'; })()"#).await?;
             if clicked.as_str() != Some("ok") { bail!("muse: \"Send\" button not available"); }
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            // Wait for the user row to land (signature / last user id changes) instead of a fixed 1.5 s sleep;
+            // soft: on timeout keep the old behaviour and let wait_reply judge.
+            let base_id = self.baseline.lock().clone();
+            let _ = self.base().wait_for(|| async { Ok(self.signature().await.unwrap_or_default() != before || self.last_user_id().await != base_id) }, 3_000, true).await;
             return Ok(());
         }
         self.wait_composer().await?;
         let before = self.signature().await.unwrap_or_default();
         let id = self.last_user_id().await; *self.baseline.lock() = id;
         for _ in 0..2 {
-            let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
-            let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") };
-            self.ctx.browse.fill_submit(&self.ctx.tab_id, &r, text, true).await?;
-            let ok = self.base().wait_for(|| async { let sig = self.signature().await?; let st = self.read_state(text).await?; Ok(sig != before && st.saw_user) }, 8_000, true).await?;
+            // Selector fill first (no snapshot); snapshot+ref only if the relay rejects the selector form.
+            // On a selector error, check the page really lacks the message before refilling (no duplicates).
+            if self.ctx.browse.fill_submit_selector(&self.ctx.tab_id, "[data-hatch-composer-root] textarea", text, true).await.is_err()
+                && !self.read_state(text).await.map(|r| r.saw_user).unwrap_or(true) {
+                let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
+                let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") };
+                self.ctx.browse.fill_submit(&self.ctx.tab_id, &r, text, true).await?;
+            }
+            // One eval per poll: read_state now carries the signature too.
+            let ok = self.base().wait_for(|| async { let st = self.read_state(text).await?; Ok(st.sig != before && st.saw_user) }, 8_000, true).await?;
             if ok { return Ok(()); }
             tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             // A second fill would post the text a second time: only retry when the page really lacks it.
@@ -467,6 +505,7 @@ impl SiteAdapter for MuseAdapter {
             len: r.len + usize::from(r.stop) + r.statuses.len(),
             busy: r.stop || r.typing || !r.statuses.is_empty(),
             approval,
+            sig: r.sig,
         })
     }
 
@@ -515,8 +554,11 @@ impl SiteAdapter for MuseAdapter {
     }
 
     async fn load_older(&self) -> Result<()> {
+        let before = self.signature().await.unwrap_or_default();
         self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return 'none'; let s = log; while (s && s !== document.body) { const oy = getComputedStyle(s).overflowY; if ((oy === 'auto' || oy === 'scroll') && s.scrollHeight > s.clientHeight) break; s = s.parentElement; } s = s && s !== document.body ? s : log; s.scrollTop = 0; s.dispatchEvent(new Event('scroll', { bubbles: true })); return 'ok'; })()"#).await?;
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        // Poll (250 ms, cap 2.5 s) for the row set to change instead of always sleeping the full 2.5 s;
+        // no change by the cap = no older history (or it loads slower than the cap, same as before).
+        let _ = self.base().wait_for(|| async { Ok(self.signature().await.unwrap_or_default() != before) }, 2_500, true).await;
         Ok(())
     }
 
@@ -570,7 +612,8 @@ impl SiteAdapter for MuseAdapter {
         let state = Arc::new(|| async { self.ctx.browse.eval(&self.ctx.tab_id, &in_group(&format!("const i = choiceInfo(g); return i ? (i.selected || '') + '|' + i.pending : 'gone';"))).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default() });
         let took = |ms: u64| { let state = state.clone(); let label = label.clone(); async move { self.base().wait_for(move || { let state = state.clone(); let label = label.clone(); async move { Ok(state().await.starts_with(&format!("{label}|false"))) } }, ms, true).await } };
         let composer = || async { self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const tb = document.querySelector('[role="textbox"], textarea, [contenteditable="true"]'); return tb ? (tb.value ?? tb.innerText ?? '').replace(/\s+/g, ' ').trim() : ''; })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default() };
-        let submit = || async { let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?; let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") }; self.ctx.browse.press(&self.ctx.tab_id, &r, "Enter").await?; Ok(()) };
+        // press() already accepts a selector target; snapshot+ref only as fallback.
+        let submit = || async { if self.ctx.browse.press(&self.ctx.tab_id, "[data-hatch-composer-root] textarea", "Enter").await.is_ok() { return Ok(()); } let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?; let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") }; self.ctx.browse.press(&self.ctx.tab_id, &r, "Enter").await?; Ok(()) };
         // Plain React buttons take a DOM click; a trusted click through a snapshot ref is the fallback.
         let clicked = self.ctx.browse.eval(&self.ctx.tab_id, &in_group(&format!("const b = [...g.querySelectorAll('button')].find((x) => isChoice(x) && (x.textContent || '').replace(/\\s+/g, ' ').trim() === {lbl}); if (!b) return 'no'; b.scrollIntoView({{ block: 'center' }}); b.click(); return 'ok';", lbl = json!(label)))).await?;
         if clicked.as_str() == Some("ok") {
