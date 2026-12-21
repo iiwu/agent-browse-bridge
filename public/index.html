@@ -227,6 +227,8 @@
   #tab-peers .frow button { flex:none; height:32px; }
   .pinbox { display:flex; align-items:center; gap:12px; margin-top:10px; padding:8px 12px; border:1px dashed var(--acc); border-radius:8px; background:color-mix(in srgb,var(--acc) 6%,var(--panel)); }
   .pinbox code { font-size:22px; letter-spacing:.3em; font-family:ui-monospace,Consolas,monospace; color:var(--acc); line-height:1; }
+  #tab-peers code.tok { cursor:pointer; user-select:all; letter-spacing:.02em; }
+  #tab-peers code.tok:hover { color:var(--acc); }
   #tab-peers .card p { margin:0 0 8px; line-height:1.5; }
   .sitegroup.remote .title .name { color:var(--mut); }
   .banner { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:7px 12px; margin:4px 0; color:var(--mut); display:flex; gap:8px; align-items:center; }
@@ -405,6 +407,7 @@
         <h3>本节点</h3>
         <div class="mono" id="fedNode">…</div>
         <div class="hint" style="margin-top:6px">其他 bridge 在它的「节点」页输入本机地址 <code id="fedAddr">?</code> 配对。</div>
+        <div class="hint" style="margin-top:8px">访问令牌（控制台和 API 的密码）<code id="fedToken" class="tok" title="点击复制">…</code></div>
       </div>
       <div class="card w4">
         <h3>接入其他 bridge</h3>
@@ -1097,6 +1100,13 @@
     catch (e) { toast('加载更早消息失败：' + e.message); }
     finally { myTx.loading = false; if (tx === myTx) renderTx(); }
   }
+  // Copy with a verified result: navigator.clipboard can resolve yet write nothing when the document is not focused.
+  const copyText = async (text) => {
+    try { await navigator.clipboard.writeText(text); if ((await navigator.clipboard.readText().catch(() => '')) === text) return true; } catch {}
+    const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.focus(); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch {}
+    ta.remove(); return ok;
+  };
   const toast = (m, kind) => { const d = document.createElement('div'); d.className = 'banner' + (kind === 'error' ? ' error' : ''); d.textContent = m; $('#notices').prepend(d); setTimeout(() => d.remove(), kind === 'error' ? 12000 : 6000); };
   convEl.addEventListener('scroll', () => {
     if (!selected) return;
@@ -1170,6 +1180,8 @@
     header.classList.toggle('paired', !!list.length);
     setText($('#fedNode'), fedInfo?.node ? fedInfo.node.name + '  (' + fedInfo.node.id + ')' : '…');
     setText($('#fedAddr'), location.hostname + ':' + location.port);
+    const tok = $('#fedToken'); if (tok.__text !== TOKEN) { tok.__text = TOKEN; tok.textContent = TOKEN ? (TOKEN.slice(0, 6) + '…' + TOKEN.slice(-4)) : '（未设置）'; }
+    if (!tok.__wired) { tok.__wired = true; tok.onclick = async () => { const ok = await copyText(TOKEN); toast(ok ? '已复制令牌' : '复制失败', ok ? undefined : 'error'); }; }
     setHtml($('#peers tbody'), list.map((p) => `<tr><td>${esc(p.name)}</td><td class="mono">${esc(p.node)}</td><td class="mono">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td><button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`).join('') || '<tr><td colspan=5 class="hint">还没有配对的 bridge</td></tr>');
     $('#peers tbody').querySelectorAll('[data-unpair]').forEach((b) => b.onclick = () => unpairPeer(b.dataset.unpair));
     // A pending PIN issued on the OTHER side is typed here: the address box is what the user typed for the peer.
@@ -1274,8 +1286,7 @@
   $('#copyLink').onclick = async () => {
     const host = location.hostname || '127.0.0.1';
     const url = location.protocol + '//' + host + (location.port ? ':' + location.port : '') + '/#token=' + encodeURIComponent(TOKEN);
-    try { await navigator.clipboard.writeText(url); toast('已复制访问链接（含 token，别外传）'); }
-    catch (e) { const ta = document.createElement('textarea'); ta.value = url; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); toast('已复制访问链接（含 token，别外传）'); } catch (_) { toast('复制失败：' + url, 'error'); } ta.remove(); }
+    const ok = await copyText(url); toast(ok ? '已复制访问链接（含 token，别外传）' : '复制失败：' + url, ok ? undefined : 'error');
   };
 
   // ---- SSE: logs, traces (top tabs), live replies for the selected task ----
