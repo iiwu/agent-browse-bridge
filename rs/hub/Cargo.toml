@@ -1,6 +1,6 @@
 [package]
 name = "agent-bridge"
-version = "0.3.29"
+version = "0.3.30"
 edition = "2021"
 description = "agent-bridge in Rust: one executable, two roles — supervisor (keeps the hub alive from logon) and hub (drives hark.com / muse.ai through the Browse relay)"
 license = "MIT"

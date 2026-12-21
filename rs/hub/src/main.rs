@@ -13,6 +13,7 @@ mod muse;
 mod pages;
 mod session;
 mod supervisor;
+mod tray;
 mod types;
 mod update;
 mod web;

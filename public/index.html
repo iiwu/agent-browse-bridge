@@ -390,6 +390,7 @@
     <span id="ver" title="版本"><span class="ring"></span><span class="vdot"></span><span class="vtxt">v?</span></span>
     <button class="hint" id="uptime" title="查看连接状态与诊断"><span class="dot" id="hdot"></span><span id="runtime">连接中</span></button>
     <button class="icon" id="notifyBtn" title="开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0M12 3V2"/></svg></button>
+    <button class="icon" id="copyLink" title="复制带 token 的访问链接（发给其他设备或同事）" aria-label="复制访问链接"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></button>
     <button class="icon" id="themeBtn" aria-label="切换明暗主题"></button>
   </div>
 </header>
@@ -1268,6 +1269,14 @@
   setInterval(() => { if (document.visibilityState === 'visible') checkVersion(); }, 6 * 3600 * 1000);
   setInterval(() => { for (const el of document.querySelectorAll('#notify .rel')) el.textContent = el.dataset.rel ? ago(Math.max(0, (Date.now() - Number(el.dataset.rel)) / 1000)) + '前' : '-'; }, 1000);
   $('#uptime').onclick = () => document.querySelector('nav button[data-tab="status"]').click();
+  // Copy a link that carries the token in the fragment (the page reads #token= on load). LAN IP so it works from
+  // another device; falls back to the host the page was opened with.
+  $('#copyLink').onclick = async () => {
+    const host = location.hostname || '127.0.0.1';
+    const url = location.protocol + '//' + host + (location.port ? ':' + location.port : '') + '/#token=' + encodeURIComponent(TOKEN);
+    try { await navigator.clipboard.writeText(url); toast('已复制访问链接（含 token，别外传）'); }
+    catch (e) { const ta = document.createElement('textarea'); ta.value = url; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); toast('已复制访问链接（含 token，别外传）'); } catch (_) { toast('复制失败：' + url, 'error'); } ta.remove(); }
+  };
 
   // ---- SSE: logs, traces (top tabs), live replies for the selected task ----
   const traceEl = $('#traces'), logEl = $('#logs');
@@ -1281,7 +1290,9 @@
     // Traces caused by a send carry its chatKey; the console's own reads/status carry none and are always shown.
     if (key && e.chatKey && e.chatKey !== key) return;
     const d = document.createElement('div'); d.className = 'trace';
-    d.innerHTML = `<span class="t">${hm(e.ts)}</span><span title="${esc(e.chatKey || '')}">${esc(e.tool)}</span><span class="t args" title="${esc(e.args)}">${esc(e.args.slice(0, 110))}${e.error ? ` <span class="bad">${esc(e.error.slice(0, 80))}</span>` : ''}</span><span class="${e.ok ? 'ok' : 'bad'}">${e.ms}ms</span>`;
+    // The hub's trace is { ts, tool, ms, ok, error }; the older Node one carried an args string.
+    const args = typeof e.args === 'string' ? e.args : (e.ms !== undefined ? `${e.ms} ms` : '');
+    d.innerHTML = `<span class="t">${hm(e.ts)}</span><span title="${esc(e.chatKey || '')}">${esc(e.tool)}</span><span class="t args" title="${esc(args)}">${esc(args.slice(0, 110))}${e.error ? ` <span class="bad">${esc(String(e.error).slice(0, 80))}</span>` : (e.ok === false ? ' <span class="bad">failed</span>' : '')}`;
     traceEl.appendChild(d); while (traceEl.children.length > 300) traceEl.firstChild.remove(); stick(traceEl);
   }
   function addLog(e) { const d = document.createElement('div'); d.className = e.level; d.textContent = hm(e.ts) + ' ' + e.message; logEl.appendChild(d); while (logEl.children.length > 300) logEl.firstChild.remove(); stick(logEl); }

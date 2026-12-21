@@ -24,6 +24,61 @@ const FAILS_BEFORE_KILL: u32 = 3;
 const LOCK_PORT: u16 = 3221;
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// What the tray shows. Written by the supervisor on every health tick, read by the tray thread.
+pub struct TrayState {
+    pub version: &'static str,
+    pub console_url: parking_lot::Mutex<String>,
+    pub hub_up: std::sync::atomic::AtomicBool,
+    pub hub_uptime: std::sync::atomic::AtomicU64,
+    pub relay_up: std::sync::atomic::AtomicBool,
+    pub restart: std::sync::atomic::AtomicBool, // the tray's "restart hub": the supervisor's loop acts on it
+}
+#[derive(Clone, Copy)]
+pub struct TraySnapshot { pub version: &'static str, pub hub_up: bool, pub hub_uptime: u64, pub relay_up: bool }
+impl TrayState {
+    pub fn snapshot(&self) -> TraySnapshot {
+        use std::sync::atomic::Ordering::SeqCst;
+        TraySnapshot { version: self.version, hub_up: self.hub_up.load(SeqCst), hub_uptime: self.hub_uptime.load(SeqCst), relay_up: self.relay_up.load(SeqCst) }
+    }
+    pub fn console_url(&self) -> String { self.console_url.lock().clone() }
+}
+pub static TRAY: TrayState = TrayState {
+    version: crate::update::CURRENT,
+    console_url: parking_lot::Mutex::new(String::new()),
+    hub_up: std::sync::atomic::AtomicBool::new(false),
+    hub_uptime: std::sync::atomic::AtomicU64::new(0),
+    relay_up: std::sync::atomic::AtomicBool::new(false),
+    restart: std::sync::atomic::AtomicBool::new(false),
+};
+
+/// Ctrl+C, the tray's "quit", and shutdown all go through here.
+pub fn request_stop() { STOPPING.store(true, Ordering::SeqCst); }
+
+/// Tray-thread diagnostics go to supervisor.log (the tray thread has no stderr worth speaking of).
+pub fn tray_log(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(default_root().join("logs").join("supervisor.log")) {
+        let _ = writeln!(f, "{} tray: {msg}", iso_now());
+    }
+}
+
+/// The console token the way the hub derives it: config.yaml web.token > env AGENT_BRIDGE_WEB_TOKEN > (hub generates one).
+fn console_token(root: &Path) -> String {
+    if let Ok(t) = env::var("AGENT_BRIDGE_WEB_TOKEN") { if !t.trim().is_empty() { return t; } }
+    if let Ok(cfg) = std::fs::read_to_string(root.join("config.yaml")) {
+        let mut in_web = false;
+        for line in cfg.lines() {
+            let l = line.trim();
+            if l.starts_with('#') || l.is_empty() { continue; }
+            if !line.starts_with(' ') && !line.starts_with('\t') { in_web = l.starts_with("web:"); continue; }
+            if in_web { if let Some(v) = l.strip_prefix("token:") { let v = v.trim().trim_matches('"').trim_matches('\''); if !v.is_empty() { return v.to_string(); } } }
+        }
+    }
+    String::new()
+}
+
+pub fn human_secs(s: u64) -> String { if s < 60 { format!("{s}s") } else if s < 3600 { format!("{}m", s / 60) } else { format!("{}h {}m", s / 3600, (s % 3600) / 60) } }
 /// Set after a successful update: this supervisor's own code is the OLD build (it never restarts itself), so it
 /// must hand over to the new exe — spawn it, release the lock, exit without touching the running hub.
 static REEXEC: AtomicBool = AtomicBool::new(false);
@@ -53,6 +108,9 @@ pub fn run_supervisor() {
         }
     });
 
+    // Tray icon (Windows): status tooltip + open console / restart hub / quit.
+    { let url = format!("http://127.0.0.1:{port}/#token={}", console_token(&sup.root)); *TRAY.console_url.lock() = url; }
+    crate::tray::spawn();
     install_console_handler();
     sup.run();
     if REEXEC.load(Ordering::SeqCst) {
@@ -87,6 +145,10 @@ impl Supervisor {
         let mut crashes: u32 = 0;
         let mut failures: u32 = 0;
 
+        // The Browse relay is not ours and nobody else starts it: without it the hub is up but every page call fails
+        // ("relay error" in the console's trace pane). Bring it up if :19988 is not listening, now and on every health
+        // tick. browse.exe: from hub-cmd.txt's neighbour helium-exe.txt / the installer's note, else %USERPROFILE%\.local\bin.
+        ensure_relay(&self.root);
         // A leftover from a previous update (the old binary could not be deleted while this process ran from it).
         if let Some(exe) = env::current_exe().ok() { let _ = std::fs::remove_file(exe.with_extension("old.exe")); }
         self.start(&mut child, &mut started_at);
@@ -132,6 +194,18 @@ impl Supervisor {
                     }
                 }
                 return;
+            }
+            ensure_relay(&self.root);
+            // Tray: hub up? uptime, relay up? then refresh the tooltip.
+            {
+                use std::sync::atomic::Ordering::SeqCst;
+                let up = healthy(self.port);
+                TRAY.hub_up.store(up, SeqCst);
+                if up { TRAY.hub_uptime.store(started_at.elapsed().as_secs(), SeqCst); }
+                TRAY.relay_up.store(TcpStream::connect_timeout(&"127.0.0.1:19988".parse().unwrap(), Duration::from_millis(200)).is_ok(), SeqCst);
+                crate::tray::refresh();
+                // "restart hub" from the tray: kill it; the loop's normal path brings it back.
+                if TRAY.restart.swap(false, SeqCst) { if let Some(c) = child.as_mut() { if !has_exited(c) { self.log("tray: restart hub"); kill_tree(c.id()); } } }
             }
             // Sleep in short slices so Ctrl+C / shutdown is honoured promptly.
             let mut slept = 0u64;
@@ -269,6 +343,28 @@ impl Supervisor {
     fn hub_log(&self) -> File {
         OpenOptions::new().create(true).append(true).open(self.logs.join(format!("hub-{}.log", date_today()))).expect("open hub log")
     }
+}
+
+/// Start `browse serve` when nothing listens on 127.0.0.1:19988 (the relay the hub drives the browser through).
+/// Hidden window, detached; a relay that is already up is left alone.
+fn ensure_relay(root: &Path) {
+    if TcpStream::connect_timeout(&"127.0.0.1:19988".parse().unwrap(), Duration::from_millis(300)).is_ok() { return; }
+    let exe = find_browse_exe(root);
+    let Some(exe) = exe else { eprintln!("{} relay not running and browse.exe not found (set browseCli in config.yaml)", iso_now()); return; };
+    let mut cmd = Command::new(&exe);
+    cmd.arg("serve").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if cfg!(windows) { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    match cmd.spawn() { Ok(c) => eprintln!("{} relay was down: started browse serve (pid {})", iso_now(), c.id()), Err(e) => eprintln!("{} relay was down: cannot start browse serve: {e}", iso_now()) }
+}
+
+/// config.yaml browseCli > <root>/browse.exe > %USERPROFILE%\.local\bin\browse.exe > PATH.
+fn find_browse_exe(root: &Path) -> Option<PathBuf> {
+    if let Ok(cfg) = std::fs::read_to_string(root.join("config.yaml")) {
+        for line in cfg.lines() { let l = line.trim(); if let Some(v) = l.strip_prefix("browseCli:") { let v = v.trim().trim_matches('"').trim_matches('\''); if !v.is_empty() { return Some(PathBuf::from(v)); } } }
+    }
+    let local = root.join("browse.exe"); if local.is_file() { return Some(local); }
+    if let Some(h) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) { let p = PathBuf::from(h).join(".local").join("bin").join(if cfg!(windows) { "browse.exe" } else { "browse" }); if p.is_file() { return Some(p); } }
+    None
 }
 
 /// GET /api/health over a raw TCP connection with a hard 5 s cap (a hub that accepts but never answers must not stall us).
