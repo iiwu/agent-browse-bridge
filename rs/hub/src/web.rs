@@ -446,6 +446,8 @@ async fn status(deps: &WebDeps) -> Value {
         "current": current,
         "activity": activities,
         "authRequired": deps.hub.auth_required(),
+        "lastPing": deps.hub.last_ping(),
+        "heartbeatSeconds": deps.cfg.heartbeat_seconds.unwrap_or(60),
         "blocked": blocked,
         "caps": caps,
         "sites": sites,

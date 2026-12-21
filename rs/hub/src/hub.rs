@@ -52,6 +52,8 @@ pub struct Hub {
     /// Site -> page looks like a login page (heartbeat ping: no composer + login-ish URL). Console banner only;
     /// cleared by the next ping that sees a composer or a non-login URL.
     pub auth_required: Mutex<HashMap<SiteId, bool>>,
+    /// Site -> epoch seconds of the last successful heartbeat ping (console status bar; absent = never pinged).
+    pub last_ping: Mutex<HashMap<SiteId, i64>>,
     pub bus: Arc<Bus>,
     pub tracker: crate::types::TrackerOptions,
 }
@@ -65,7 +67,7 @@ pub struct Pending {
 
 impl Hub {
     pub fn new(adapters: HashMap<SiteId, Arc<dyn SiteAdapter>>, tracker: crate::types::TrackerOptions, bus: Arc<Bus>) -> Arc<Self> {
-        Arc::new(Hub { adapters, locks: Mutex::new(HashMap::new()), approvals: Mutex::new(HashMap::new()), auth_required: Mutex::new(HashMap::new()), bus, tracker })
+        Arc::new(Hub { adapters, locks: Mutex::new(HashMap::new()), approvals: Mutex::new(HashMap::new()), auth_required: Mutex::new(HashMap::new()), last_ping: Mutex::new(HashMap::new()), bus, tracker })
     }
     pub fn adapters(&self) -> &HashMap<SiteId, Arc<dyn SiteAdapter>> { &self.adapters }
     pub fn sites(&self) -> Vec<SiteId> { let mut v: Vec<_> = self.adapters.keys().cloned().collect(); v.sort(); v }
@@ -101,6 +103,11 @@ impl Hub {
         if required { m.insert(site.to_string(), true); } else { m.remove(site); }
     }
     pub fn auth_required(&self) -> HashMap<SiteId, bool> { self.auth_required.lock().clone() }
+
+    pub fn note_ping(&self, site: &str) {
+        self.last_ping.lock().insert(site.to_string(), chrono::Local::now().timestamp());
+    }
+    pub fn last_ping(&self) -> HashMap<SiteId, i64> { self.last_ping.lock().clone() }
 
     /// The question was answered elsewhere (the console clicked it): no chat owes a decision any more.
     pub fn resolve_approvals(&self, site: &str, task_name: &str, message_id: Option<&str>) {

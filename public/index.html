@@ -113,6 +113,19 @@
   #taskIm { max-width:28%; }
   #taskIm:empty { display:none; }
   .col .body { flex:1; min-height:0; overflow:auto; }
+  /* Agent status bar: one quiet line under the title bar (muse-style: dot + text, meta right-aligned). */
+  .agentbar { flex:none; display:flex; align-items:center; gap:8px; padding:6px 16px; border-bottom:1px solid var(--line); font-size:12.5px; color:var(--mut); min-height:30px; box-sizing:border-box; }
+  .agentbar .adot, .sitegroup .title .adot { flex:0 0 auto; width:8px; height:8px; border-radius:50%; background:var(--mut); }
+  .agentbar .adot.idle, .sitegroup .title .adot.idle { background:var(--ok); }
+  .agentbar .adot.busy, .sitegroup .title .adot.busy { background:var(--acc); animation:ab-pulse 1.2s ease-in-out infinite; }
+  .agentbar .adot.await, .sitegroup .title .adot.await { background:var(--warn); border-radius:2px; transform:rotate(45deg) scale(.9); }
+  .agentbar .adot.blocked, .agentbar .adot.auth, .sitegroup .title .adot.blocked, .sitegroup .title .adot.auth { background:var(--err); }
+  .agentbar .adot.offline, .sitegroup .title .adot.offline { background:transparent; border:1.5px solid var(--mut); width:6px; height:6px; }
+  @media (prefers-reduced-motion: reduce) { .agentbar .adot.busy, .sitegroup .title .adot.busy { animation:none; } }
+  .agentbar .astate { color:var(--fg); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .agentbar .adur { font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .agentbar .ameta { margin-left:auto; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; }
+  .sitegroup .title .astate { font-size:11px; font-weight:400; color:var(--mut); white-space:nowrap; }
   .composer { display:flex; align-items:flex-end; gap:4px; padding:8px 10px; border-radius:24px; background:var(--panel); border:1px solid var(--line); box-shadow:0 2px 9px #101d3c0a; transition:border-color .15s; }
   .composer:focus-within { border-color:var(--acc); }
   .composer .cbtn[hidden] { display:none; }
@@ -470,6 +483,7 @@
           <button class="icon" id="collapseToggle" type="button" aria-label="启用长消息折叠" aria-pressed="false" title="长消息折叠：关闭（默认展开）"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h12M4 13h9M4 17h7M16 14l4 3-4 3"/></svg></button>
           <select id="bwSel" aria-label="气泡宽度" class="icon" title="气泡最大宽度（仅桌面）"><option value="520">520 px</option><option value="640">640 px</option><option value="760">760 px</option><option value="960">960 px</option></select>
         </div>
+        <div class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><span class="ameta"></span></div>
         <div class="overview">
           <div class="launch">
             <svg class="bridge" viewBox="0 0 260 82" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
@@ -651,6 +665,51 @@
   const siteKeys = () => allSiteKeys().filter(onNode);
   const chatKeyOf = (t) => `web:${t.site}:${t.name}`;
   const imBindingsOf = (t) => (status?.bindings || []).filter((b) => b.binding.site === t.site && b.binding.task.name === t.name && !b.chatKey.startsWith('web:')).map((b) => b.chatKey);
+  // ---- agent state (status bar + site group headers), derived from the 2 s /api/status poll ----
+  // Priority: offline > needs-login > quota-blocked > awaiting decision > busy > idle.
+  // Remote (peer) sites have no local activity/auth/ping data: report offline-unknown as idle-neutral.
+  function agentStateOf(site) {
+    const act = status?.activity?.[site];
+    if (!status || !status.relay?.connected) return { kind: 'offline', label: '页面离线', short: '离线' };
+    if (status.authRequired?.[site]) return { kind: 'auth', label: '需重新登录', short: '需登录' };
+    const blocked = act?.blocked || status.blocked?.[site];
+    if (blocked) return { kind: 'blocked', label: '额度受限：' + blocked, short: '无额度' };
+    if (act?.awaiting) return { kind: 'await', label: act.awaiting === 'choice' ? '等待你的选择' : '等待授权', short: act.awaiting === 'choice' ? '待选择' : '待授权' };
+    if (act?.busy) {
+      const text = (act.text || '').trim();
+      const thinking = /think|思考|warming|推理/i.test(text);
+      return { kind: 'busy', label: text || (thinking ? '思考中' : '工作中'), short: thinking ? '思考中' : '工作中' };
+    }
+    if (!act && !nodeOf(site)) return { kind: 'offline', label: '页面离线', short: '离线' };
+    return { kind: 'idle', label: '空闲', short: '空闲' };
+  }
+  // How long the selected site has been in its current state (local clock, reset on change).
+  let agentSince = { key: '', at: Date.now() };
+  const fmtDur = (ms) => { const s = Math.floor(ms / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's' : Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'; };
+  function renderAgentBar() {
+    const bar = $('#agentBar'); if (!bar) return;
+    const dot = bar.querySelector('.adot'), st = bar.querySelector('.astate'), dur = bar.querySelector('.adur'), meta = bar.querySelector('.ameta');
+    const relayTxt = !status ? 'relay …' : status.relay?.connected ? 'relay 已连接' : 'relay 未连接';
+    if (!selected) {
+      dot.className = 'adot ' + (status?.relay?.connected ? 'idle' : 'offline');
+      setText(st, '未选择会话'); setText(dur, ''); setText(meta, relayTxt);
+      agentSince = { key: '', at: Date.now() };
+      return;
+    }
+    const site = selected.site;
+    const a = agentStateOf(site);
+    const key = site + '|' + a.kind + '|' + a.label;
+    if (agentSince.key !== key) agentSince = { key, at: Date.now() };
+    dot.className = 'adot ' + a.kind;
+    setText(st, a.label);
+    st.title = siteName(site) + ' · ' + a.label;
+    setText(dur, fmtDur(Date.now() - agentSince.at));
+    const ping = status?.lastPing?.[site];
+    const pingTxt = ping ? '心跳 ' + ago(Math.max(0, Date.now() / 1000 - ping)) + '前' : '心跳 —';
+    const cur = status?.current?.[site]?.name || selected.name;
+    setText(meta, [relayTxt, pingTxt, cur].filter(Boolean).join(' · '));
+    meta.title = meta.textContent;
+  }
   let overviewHint = '正在读取会话…';
   let listVersion = 0;
   async function loadTasks(refresh) {
@@ -746,8 +805,10 @@
       if (blocked) g.classList.add('blocked');
       g.dataset.family = familyOf(site);
       if (nodeOf(site)) g.classList.add('remote');
+      const ag = agentStateOf(site);
       g.innerHTML = '<div class="title">' + provider(site) + '<span class="name">' + esc(siteName(site)) + '</span>' +
-        (blocked ? '<span class="badge off" title="' + esc(blocked) + '">无额度</span>' : '') + '<span class="cnt">' + (t.loading ? '更新中…' : shownTasks.length) + '</span></div>';
+        '<span class="adot ' + ag.kind + '"></span><span class="astate" title="' + esc(ag.label) + '">' + esc(ag.short) + '</span>' +
+        '<span class="cnt">' + (t.loading ? '更新中…' : shownTasks.length) + '</span></div>';
       if (((status?.caps || {})[site] || {}).create) {
         const nb = document.createElement('button'); nb.className = 'more'; nb.textContent = '＋'; nb.title = '新建会话';
         nb.onclick = (ev) => { ev.stopPropagation(); createTask(site); };
@@ -1097,13 +1158,14 @@
     $('.col.tx').classList.add('home');
     $('#taskTitle').textContent = '会话概览'; $('#taskTitle').title = '';
     $('#taskUrl').textContent = $('#taskUrl').title = $('#taskIm').textContent = '';
+    renderAgentBar();
     renderTasks();
   }
   $('#goHome').onclick = showOverview;
   async function selectTask(t) {
     restoreTask = null;
     $('.col.tx').classList.remove('home');
-    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); renderTasks();
+    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); renderAgentBar(); renderTasks();
     const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true };
     renderTx();
     const me = selected, myTx = tx;
@@ -1304,6 +1366,7 @@
     if (DENIED) return;
     try {
       const s = await api('GET', '/api/status'); status = s;
+      renderAgentBar();
       $('#hdot').className = 'dot ' + (s.relay?.connected ? 'ok' : 'err');
       $('#runtime').textContent = (s.relay?.connected ? '已连接' : '未连接') + ' · ' + ago(s.uptimeSec);
       paintVersion(s.version);
@@ -1333,9 +1396,9 @@
       // IM tags on task rows come from status.bindings: re-render the sidebar only when they changed.
       const bkey = JSON.stringify(s.bindings || []);
       if (bkey !== lastBindingsKey) { lastBindingsKey = bkey; renderTasks(); if (selected) $('#taskIm').textContent = imBindingsOf(selected).length ? 'IM：' + imBindingsOf(selected).join(', ') : ''; }
-      const ckey = JSON.stringify([s.sites, s.current || {}, s.blocked || {}, s.activity || {}]);
+      const ckey = JSON.stringify([s.sites, s.current || {}, s.blocked || {}, s.activity || {}, s.authRequired || {}, !!s.relay?.connected]);
       if (ckey !== lastCurrentKey) { lastCurrentKey = ckey; renderTasks(); }
-    } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; }
+    } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; status = null; renderAgentBar(); }
   }
   setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 2000); loadStatus();
 

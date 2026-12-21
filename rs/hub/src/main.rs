@@ -197,6 +197,7 @@ async fn run() -> Result<()> {
                                 let url = parts.next().unwrap_or("").to_ascii_lowercase();
                                 let loginish = ["login", "signin", "sign-in", "oauth", "/auth", "accounts."].iter().any(|k| url.contains(k));
                                 hub.set_auth_required(&site, !composer && loginish);
+                                hub.note_ping(&site);
                                 state.insert(site, (0, now + Duration::from_secs(seconds)));
                             }
                             Err(e) if e.to_string().contains("正忙") => {
