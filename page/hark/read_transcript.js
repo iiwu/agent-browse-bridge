@@ -121,7 +121,7 @@
             // the console; text stays the plain-text rendering for notifications and the IM channels.
             let textHtml;
             if (textEl) { const tmp = document.createElement('div'); tmp.innerHTML = textEl.innerHTML; textHtml = sanitize(tmp); }
-            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textHtml || (textEl || !summaryHtml ? undefined : summaryHtml), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval });
+            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textHtml || (textEl || !summaryHtml ? undefined : summaryHtml), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval, mid: (bubble && bubble.getAttribute('data-bubble-id')) || '' });
           }
           return JSON.stringify({ messages: msgs });
         })()

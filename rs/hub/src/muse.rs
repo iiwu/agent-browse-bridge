@@ -63,6 +63,8 @@ struct StateRaw {
 struct RawMsg {
     role: String,
     text: String,
+    #[serde(default)]
+    mid: String,
     html: String,
     time: String,
     attachments: Vec<Value>,
@@ -501,7 +503,9 @@ impl SiteAdapter for MuseAdapter {
             let text = direct_links(&m.text);
             let html = direct_links(&m.html);
             let (date, time, ts) = parse_display_time(&m.time);
-            let id = hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(",")));
+            // muse's data-message-id when the page gave one (stable across re-reads, hubs and renderings); the
+            // content hash only for layouts without it.
+            let id = if m.mid.is_empty() { hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(","))) } else { hash_id(&m.mid) };
             let approval = m.approval.and_then(|v| serde_json::from_value::<ApprovalRequest>(v).ok());
             TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval }
         }).collect();

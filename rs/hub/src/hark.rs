@@ -27,6 +27,8 @@ struct RawMsg {
     role: String,
     text: String,
     #[serde(default)] html: String,
+    /// hark's data-bubble-id: the stable identity of this message (see muse's mid).
+    #[serde(default)] mid: String,
     time: String,
     date: String,
     #[serde(default)] epoch: Option<f64>,
@@ -362,7 +364,7 @@ impl SiteAdapter for HarkAdapter {
                 Some(e) if e.is_finite() => { let dt = chrono::TimeZone::timestamp_millis_opt(&chrono::Local, e as i64).unwrap(); (fmt_date(dt), if m.time.is_empty() { fmt_clock(dt) } else { m.time.clone() }, Some(e as i64)) }
                 _ => parse_display_time_d(&m.time, &m.date),
             };
-            let id = hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(",")));
+            let id = if m.mid.is_empty() { hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(","))) } else { hash_id(&m.mid) };
             let approval = m.approval.and_then(|v| serde_json::from_value::<ApprovalRequest>(v).ok());
             TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval }
         }).collect();

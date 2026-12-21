@@ -22,7 +22,26 @@
             const tmp = document.createElement('div'); tmp.innerHTML = b.innerHTML; tmp.querySelectorAll('.sr-only').forEach((x) => x.remove());
             htmlCache.set(idOf(k), tmp.innerHTML); return true;
           };
-          for (const k of __all) if (isMsg(k) && idOf(k) && !htmlCache.has(idOf(k))) capture(k);
+          // Mounted rows whose html is still growing (a streaming reply) get one more chance before we read.
+          if (!window.__abSettle) window.__abSettle = new WeakMap();
+          const settle = async () => {
+            for (let round = 0; round < 3; round++) {
+              let grew = false;
+              for (const k of __all) {
+                if (!isMsg(k) || !idOf(k) || !bubbleOf(k)) continue;
+                const len = bubbleOf(k).innerHTML.length; const prev = window.__abSettle.get(k);
+                if (prev !== undefined && prev !== len) grew = true;
+                window.__abSettle.set(k, len);
+              }
+              if (!grew) return;
+              await new Promise((res) => setTimeout(res, 120));
+            }
+          };
+          await settle();
+          for (const k of __all) if (isMsg(k) && idOf(k) && bubbleOf(k)) capture(k);
+          // Rows mounted right now are fully rendered (muse mounts ~8 at a time, the newest at the bottom): always
+          // re-capture them, so a long reply that was still streaming when first cached does not stay truncated.
+          // The cache is only the fallback for rows that are not mounted any more.
           const todo = __all.filter((k) => isMsg(k) && idOf(k) && !htmlCache.has(idOf(k))).reverse();
           if (todo.length) {
             const scroller = (() => { let e = log; while (e && e !== document.body) { const o = getComputedStyle(e).overflowY; if (o === 'auto' || o === 'scroll') return e; e = e.parentElement; } return document.scrollingElement; })();
@@ -38,8 +57,13 @@
           }
           const __hasRoles = __all.some((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant');
           let time = ''; const msgs = [];
+          // __all is a snapshot taken before the scroll pass; muse unmounts and re-mounts rows while we scroll, so
+          // the same message id can be in it twice as two different nodes. Keep the first occurrence of each id.
+          const __seenIds = new Set();
           for (const el of __all) {
             if (/text-center/.test(el.className || '')) { time = (el.textContent || '').replace(/\s+/g, ' ').trim(); continue; }
+            const __id = idOf(el);
+            if (__id) { if (__seenIds.has(__id)) continue; __seenIds.add(__id); }
             // The typing indicator is a transient child of the log, not a message.
             if (el.getAttribute('data-testid') === 'hatch-chat-typing-indicator') continue;
             // Non-message slots (e.g. the pagination error box) carry no role once roles are in use.
@@ -70,7 +94,9 @@
             // ones as http(s) (the console's <img> would fetch them without muse's cookies). Either way we ship a
             // data: thumbnail drawn on a canvas, so the console always has pixels. Collected here, awaited below.
             const imgs = [...el.querySelectorAll('img')].filter((im) => /^(blob:|https?:|data:)/.test(im.getAttribute('src') || '') && im.naturalWidth > 24);
-            const msg = { role: user ? 'user' : 'assistant', text, html, time, date: '', attachments, approval };
+            // mid = muse's own data-message-id: the stable identity of this message (the content hash used as a
+            // fallback changes whenever a half-rendered bubble is re-read, which defeated the console's de-dup).
+            const msg = { role: user ? 'user' : 'assistant', text, html, time, date: '', attachments, approval, mid: idOf(el) || '' };
             for (const im of imgs) push({ name: im.getAttribute('alt') || 'image', kind: 'image', href: im.getAttribute('src'), _img: im });
             msgs.push(msg);
           }
