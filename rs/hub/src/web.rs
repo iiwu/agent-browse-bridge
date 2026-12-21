@@ -195,6 +195,8 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     let query = parts.uri.query().unwrap_or("").to_string();
     let method = parts.method.clone();
     let content_type = parts.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    // MCP is stateless here (see mcp.rs): a client-sent session id is accepted and echoed, never required.
+    let mcp_session = parts.headers.get("mcp-session-id").and_then(|v| v.to_str().ok()).map(String::from);
     let req = Request::from_parts(parts.clone(), body);
     let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), urldecode(v)))).collect();
 
@@ -457,12 +459,260 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
         });
     }
-    if path == "/mcp" || path == "/api/simulate" {
+    if path == "/mcp" {
+        // Streamable HTTP MCP, stateless (mcp.rs). Auth already checked above, same token as /api/*.
+        // No server-initiated stream is offered, so GET (and DELETE session teardown) answer 405, which
+        // the spec allows; clients then work POST-only. Batch arrays are not part of current MCP revisions.
+        if method != Method::POST {
+            let mut resp = eresp(StatusCode::METHOD_NOT_ALLOWED, "MCP endpoint is POST-only (stateless, no SSE stream)");
+            resp.headers_mut().insert("allow", "POST".parse().unwrap());
+            return Ok(resp);
+        }
+        let body = read_body(req).await;
+        let msg: Value = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => return Ok(jresp(StatusCode::OK, json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } }))),
+        };
+        let out: Option<Value> = match crate::mcp::handle_message(&msg) {
+            crate::mcp::Action::Reply(v) => Some(v),
+            crate::mcp::Action::Accepted => None,
+            crate::mcp::Action::Call { id, name, args } => Some(match crate::mcp::validate_args(&name, &args) {
+                Some(problem) => crate::mcp::tool_error(id, &problem),
+                None => mcp_call(deps.clone(), id, &name, &args).await,
+            }),
+        };
+        return Ok(match out {
+            None => {
+                let mut resp = Response::builder().status(StatusCode::ACCEPTED).body(Full::new(Bytes::new())).unwrap().map(|b| b.boxed());
+                if let Some(s) = &mcp_session { if let Ok(h) = s.parse() { resp.headers_mut().insert("mcp-session-id", h); } }
+                resp
+            }
+            Some(v) => {
+                let mut resp = jresp(StatusCode::OK, v);
+                if let Some(s) = &mcp_session { if let Ok(h) = s.parse() { resp.headers_mut().insert("mcp-session-id", h); } }
+                resp
+            }
+        });
+    }
+    if path == "/api/simulate" {
         return Ok(eresp(StatusCode::NOT_IMPLEMENTED, "not ported yet"));
     }
     Ok(eresp(StatusCode::NOT_FOUND, "not found"))
 }
 
+
+// ---- MCP tool dispatch (protocol layer in mcp.rs; everything below reuses session/federation logic) ----
+
+fn mcp_ref(args: &Value) -> TaskRef {
+    TaskRef {
+        site: args["site"].as_str().unwrap_or("").into(),
+        name: args["task"].as_str().unwrap_or("").into(),
+        url: args["url"].as_str().map(String::from),
+        full: Some(true),
+    }
+}
+
+/// Forward one call to the peer that owns a federated site, with the node suffix stripped — the same
+/// forwarding /api/ask and /api/session/* do, so MCP tools work on remote sites unchanged.
+async fn mcp_fed(deps: &WebDeps, site: &str, path: &str, body: Value) -> Result<Value, String> {
+    let node = node_of(site).ok_or("not a federated site")?;
+    let mut b = body;
+    b["site"] = Value::String(crate::federate::unqualify(site).to_string());
+    let timeout = std::time::Duration::from_millis(deps.hub.tracker.timeout_ms + 30_000);
+    deps.fed.call_timeout(node, "POST", path, Some(b), Some(timeout)).await.map_err(|e| e.to_string())
+}
+
+fn mcp_truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
+}
+
+/// Render a transcript (ReadOut JSON) as compact role-prefixed text for an MCP client, plus a structured
+/// copy with html/thumbnails stripped (they would swamp a model context and mean nothing to it).
+fn mcp_transcript(v: &Value, limit: usize) -> (String, Value) {
+    let msgs = v["messages"].as_array().cloned().unwrap_or_default();
+    let tail: Vec<&Value> = msgs.iter().rev().take(limit).collect::<Vec<_>>().into_iter().rev().collect();
+    let mut lines = Vec::new();
+    let mut structured = Vec::new();
+    for m in &tail {
+        let role = m["role"].as_str().unwrap_or("?");
+        let time = m["time"].as_str().unwrap_or("");
+        let mut text = m["text"].as_str().unwrap_or("").trim().to_string();
+        if text.is_empty() && m["kind"].as_str() == Some("widget") { text = format!("[widget card: {}]", m["title"].as_str().unwrap_or("")); }
+        let atts: Vec<String> = m["attachments"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str().map(|n| format!("[attachment: {n}]"))).collect()).unwrap_or_default();
+        if !atts.is_empty() { text = format!("{text} {}", atts.join(" ")).trim().to_string(); }
+        if let Some(ap) = m.get("approval").filter(|a| !a.is_null()) {
+            let opts: Vec<&str> = ap["options"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).collect()).unwrap_or_default();
+            text = format!("{text}\n[pending {} card messageId={} options: {}]", ap["kind"].as_str().unwrap_or("choice"), ap["messageId"].as_str().unwrap_or(""), opts.join(" | ")).trim().to_string();
+        }
+        lines.push(format!("[{role}{}] {}", if time.is_empty() { String::new() } else { format!(" {time}") }, mcp_truncate(&text, 2000)));
+        let mut sm = (*m).clone();
+        if let Some(o) = sm.as_object_mut() {
+            o.remove("html");
+            if let Some(a) = o.get_mut("attachments").and_then(|a| a.as_array_mut()) {
+                for x in a { if let Some(xo) = x.as_object_mut() { xo.remove("thumb"); } }
+            }
+        }
+        structured.push(sm);
+    }
+    let head = format!("task: {} ({}) · showing: {} · activity: {}", v["task"]["name"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""),
+        v["showing"].as_bool().unwrap_or(false), v["activity"]["text"].as_str().filter(|t| !t.is_empty()).unwrap_or(if v["activity"]["busy"].as_bool() == Some(true) { "busy" } else { "idle" }));
+    (format!("{head}\n\n{}", lines.join("\n\n")), json!({ "task": v["task"], "url": v["url"], "showing": v["showing"], "activity": v["activity"], "messages": structured }))
+}
+
+async fn mcp_call(deps: Arc<WebDeps>, id: Value, name: &str, args: &Value) -> Value {
+    let site = args["site"].as_str().unwrap_or("").to_string();
+    let federated = node_of(&site).is_some();
+    if name == "list_tasks" && !site.is_empty() && !federated && !deps.hub.sites().iter().any(|s| s == &site) {
+        return crate::mcp::tool_error(id, &format!("unknown site: {site} (call status or list_tasks without site to learn the keys)"));
+    }
+    let r = mcp_ref(args);
+    let outcome: Result<(String, Option<Value>), String> = async {
+        match name {
+            "ask" => {
+                let text = args["text"].as_str().unwrap_or("");
+                let v = if federated {
+                    mcp_fed(&deps, &site, "ask", json!({ "task": r.name, "url": r.url, "text": text, "timeoutMs": args["timeoutMs"] })).await?
+                } else {
+                    deps.sessions.ask(&r, text, vec![], args["timeoutMs"].as_u64()).await.map_err(|e| e.to_string())?
+                };
+                match v["outcome"].as_str().unwrap_or("") {
+                    "done" => Ok((v["text"].as_str().filter(|t| !t.is_empty()).unwrap_or("(empty reply)").to_string(), Some(v))),
+                    "awaiting" => Ok((format!("The agent stopped on a {} card and is waiting for a decision. Options: {}. Partial text:\n{}\nPresent the options to the user; after they choose, call decide with messageId={}.",
+                        v["awaiting"].as_str().unwrap_or("choice"),
+                        v["options"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).collect::<Vec<_>>().join(" | ")).unwrap_or_default(),
+                        v["text"].as_str().unwrap_or(""), v["messageId"].as_str().unwrap_or("")), Some(v))),
+                    "timeout" => Ok(("Timed out waiting for the reply. The message WAS sent — do not resend; use read_transcript later.".to_string(), Some(v))),
+                    _ => Err(v["error"].as_str().map(String::from).unwrap_or_else(|| format!("ask failed: {v}"))),
+                }
+            }
+            "send" => {
+                let text = args["text"].as_str().unwrap_or("");
+                if federated {
+                    mcp_fed(&deps, &site, "session/send", json!({ "name": r.name, "url": r.url, "text": text })).await?;
+                } else {
+                    deps.sessions.send(&r, text, vec![]).await.map_err(|e| e.to_string())?;
+                }
+                Ok((format!("Sent to {}:{} (not waiting for a reply).", site, r.name), None))
+            }
+            "list_tasks" => {
+                let refresh = args["refresh"].as_bool().unwrap_or(false);
+                let lists: Value = if site.is_empty() {
+                    // Same merge as GET /api/tasks: local sites + each peer under node-qualified keys.
+                    let (mut lists, peer_results) = futures::future::join(
+                        deps.sessions.task_lists(refresh),
+                        futures::future::join_all(deps.fed.peers().into_iter().map(|p| {
+                            let fed = deps.fed.clone();
+                            async move { let got = fed.call_timeout(&p.node, "GET", "tasks", None, Some(std::time::Duration::from_secs(45))).await; (p, got) }
+                        })),
+                    ).await;
+                    for (p, got) in peer_results {
+                        match got {
+                            Ok(v) => if let Some(m) = v.as_object() {
+                                for (s, entry) in m { if is_own_site_key(s) { lists.insert(crate::federate::Federate::qualify(s, &p.node), serde_json::from_value(entry.clone()).unwrap_or_default()); } }
+                            },
+                            Err(e) => { lists.insert(format!("@{}", p.node), crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{} 离线：{e}", p.name)), stale: Some(true) }); }
+                        }
+                    }
+                    serde_json::to_value(lists).unwrap_or(Value::Null)
+                } else if federated {
+                    let node = node_of(&site).unwrap();
+                    let local = crate::federate::unqualify(&site);
+                    let v = deps.fed.call_timeout(node, "GET", &format!("tasks?site={}{}", urlencode(local), if refresh { "&refresh=1" } else { "" }), None, Some(std::time::Duration::from_secs(45))).await.map_err(|e| e.to_string())?;
+                    json!({ site.clone(): v })
+                } else {
+                    // Unknown local site already rejected in mcp_call before dispatch.
+                    json!({ site.clone(): serde_json::to_value(deps.sessions.task_list(&site, refresh).await).unwrap_or(Value::Null) })
+                };
+                let mut lines = Vec::new();
+                if let Some(m) = lists.as_object() {
+                    for (s, entry) in m {
+                        if let Some(e) = entry["error"].as_str() { lines.push(format!("{s}: ERROR {e}")); continue; }
+                        for t in entry["tasks"].as_array().cloned().unwrap_or_default() {
+                            lines.push(format!("{s} · {} [{}]{}", t["name"].as_str().unwrap_or(""), t["kind"].as_str().unwrap_or(""),
+                                t["url"].as_str().map(|u| format!(" {u}")).unwrap_or_default()));
+                        }
+                    }
+                }
+                Ok((if lines.is_empty() { "(no tasks)".to_string() } else { lines.join("\n") }, Some(lists)))
+            }
+            "read_transcript" => {
+                let limit = args["limit"].as_u64().unwrap_or(12).clamp(1, 60) as usize;
+                let v = if federated {
+                    mcp_fed(&deps, &site, "session/open", json!({ "name": r.name, "url": r.url, "full": true })).await?
+                } else {
+                    serde_json::to_value(deps.sessions.open(&r).await.map_err(|e| e.to_string())?).unwrap_or(Value::Null)
+                };
+                let (text, structured) = mcp_transcript(&v, limit);
+                Ok((text, Some(structured)))
+            }
+            "status" => {
+                let s = status(deps.clone()).await;
+                let subset = json!({
+                    "activity": s["activity"], "authRequired": s["authRequired"], "lastPing": s["lastPing"],
+                    "heartbeatSeconds": s["heartbeatSeconds"], "current": s["current"], "caps": s["caps"],
+                    "sites": s["sites"], "remote": s["remote"], "relay": s["relay"], "uptimeSec": s["uptimeSec"],
+                });
+                let mut lines = Vec::new();
+                if let Some(m) = subset["activity"].as_object() {
+                    for (site_key, a) in m {
+                        let state = if subset["authRequired"][site_key].as_bool() == Some(true) { "needs re-login".to_string() }
+                            else if let Some(b) = a["blocked"].as_str().filter(|b| !b.is_empty()) { format!("blocked: {b}") }
+                            else if let Some(w) = a["awaiting"].as_str() { format!("awaiting {w}") }
+                            else if a["busy"].as_bool() == Some(true) { format!("busy: {}", a["text"].as_str().unwrap_or("")) }
+                            else { "idle".to_string() };
+                        let cur = subset["current"][site_key]["name"].as_str().unwrap_or("-");
+                        lines.push(format!("{site_key}: {state} · current: {cur} · lastPing: {}", subset["lastPing"][site_key]));
+                    }
+                }
+                Ok((if lines.is_empty() { "(no sites)".to_string() } else { lines.join("\n") }, Some(subset)))
+            }
+            "create_task" => {
+                let first = args["name"].as_str().filter(|s| !s.is_empty()).or_else(|| args["text"].as_str()).unwrap_or("");
+                let v = if federated {
+                    mcp_fed(&deps, &site, "session/create", json!({ "name": first })).await?
+                } else {
+                    serde_json::to_value(deps.sessions.create(&site, first).await.map_err(|e| e.to_string())?).unwrap_or(Value::Null)
+                };
+                Ok((format!("Created on {site}: {} [{}]{}", v["name"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""),
+                    v["url"].as_str().map(|u| format!(" {u}")).unwrap_or_default()), Some(v)))
+            }
+            "decide" => {
+                let option = args["option"].as_str().unwrap_or("");
+                let mut mid = args["messageId"].as_str().unwrap_or("").to_string();
+                if mid.is_empty() {
+                    // Locate the pending card from the transcript (the console always passes messageId;
+                    // an MCP caller may only have the option text).
+                    let v = if federated {
+                        mcp_fed(&deps, &site, "session/open", json!({ "name": r.name, "url": r.url, "full": true })).await?
+                    } else {
+                        serde_json::to_value(deps.sessions.open(&r).await.map_err(|e| e.to_string())?).unwrap_or(Value::Null)
+                    };
+                    let msgs = v["messages"].as_array().cloned().unwrap_or_default();
+                    let card = msgs.iter().rev().find(|m| {
+                        m.get("approval").filter(|a| !a.is_null()).is_some_and(|ap|
+                            ap["options"].as_array().is_some_and(|o| o.iter().any(|x| x.as_str() == Some(option))))
+                    }).or_else(|| msgs.iter().rev().find(|m| m.get("approval").filter(|a| !a.is_null()).is_some()));
+                    if let Some(m) = card { mid = m["approval"]["messageId"].as_str().unwrap_or("").to_string(); }
+                }
+                if mid.is_empty() {
+                    Err(format!("no pending choice/approval card found in {}:{}", site, r.name))
+                } else {
+                if federated {
+                    mcp_fed(&deps, &site, "session/decide", json!({ "name": r.name, "url": r.url, "messageId": mid, "option": option })).await?;
+                } else {
+                    deps.sessions.decide(&r, &mid, option).await.map_err(|e| e.to_string())?;
+                }
+                Ok((format!("Decided \"{option}\" in {}:{}. Poll read_transcript/status for the follow-up.", site, r.name), None))
+                }
+            }
+            _ => Err(format!("unknown tool: {name}")),
+        }
+    }.await;
+    match outcome {
+        Ok((text, structured)) => crate::mcp::tool_result(id, text, structured),
+        Err(e) => crate::mcp::tool_error(id, &e),
+    }
+}
 
 /// Pairing handshake (all under /api/fed/). Pair-token or PIN authenticated, not the console token.
 ///   GET  info                        -> { node, paired }   (anyone: lets a peer verify the address before pairing)

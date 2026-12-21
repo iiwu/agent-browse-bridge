@@ -9,6 +9,7 @@ mod config;
 mod federate;
 mod hark;
 mod hub;
+mod mcp;
 mod muse;
 mod pages;
 mod session;

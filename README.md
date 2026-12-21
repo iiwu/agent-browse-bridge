@@ -4,4 +4,4 @@
 
 安装：运行 `install.ps1`；配置见 `config.yaml.example`；控制台默认 `http://127.0.0.1:3220`。
 
-未移植：MCP、飞书/钉钉、Firefox。历史与细节见 [docs/history.md](docs/history.md)。
+未移植：飞书/钉钉、Firefox。历史与细节见 [docs/history.md](docs/history.md)。

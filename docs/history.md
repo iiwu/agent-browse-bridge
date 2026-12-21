@@ -24,7 +24,7 @@
 | 多机 federation（PIN 配对、远程站点读写） | ✅ | 见下文「多台机器」 |
 | 页面心跳 `heartbeatSeconds`、等待回复防睡眠 `preventSleep`、relay 保活 `heartbeatMinutes` | 🟡 | |
 | CI（`.github/workflows/ci.yml`：JS 语法检查 + `cargo check` / `cargo test`） | 🟡 | 待首次在 GitHub 上运行验证；打包/发版仍是 release.yml |
-| **MCP**（`POST /mcp`） | ❌ 未移植 | 回 501；agent 接入目前用 `POST /api/ask` |
+| **MCP**（`POST /mcp`） | ✅ | Streamable HTTP、无状态；工具 ask/list_tasks/read_transcript/send/status/create_task/decide，接入见 SKILL.md §0 |
 | **飞书 / 钉钉** IM 通道（含 `/tasks` `/use` 等指令） | ❌ 未移植 | `channels:` 配置段只解析不生效 |
 | **Runner** 渠道、**stdin REPL**（`console` 渠道） | ❌ 未移植 | |
 | **主动通知**轮询推送、**孤儿标签页**提醒 | ❌ 未移植 | `notify:` 配置段只解析不生效，`/api/status.notify` 恒为 null |
@@ -212,7 +212,7 @@ muse 的外链经过跳转器 `https://l.meta.ai/?u=<编码后的地址>&h=…`�
 
 任务 API：`GET /api/tasks` · `POST /api/session/open|read|older|send {site,name,text}`（read 返回结构化转录；older 让页面滚到顶部触发历史加载后再读）
 
-API：`GET /api/status` · `GET/PUT /api/config` · `POST /api/ask {site,task,text,timeoutMs}` · `GET /api/history?chatKey=` · `GET /api/events`（SSE）· `GET /api/health[/browser]` · `POST /api/tabs/close` · `GET /api/version` / `POST /api/update`。`POST /api/channels/reload` 是空操作（渠道未移植）；`POST /api/simulate` 与 `POST /mcp` 未移植，回 501。
+API：`GET /api/status` · `GET/PUT /api/config` · `POST /api/ask {site,task,text,timeoutMs}` · `GET /api/history?chatKey=` · `GET /api/events`（SSE）· `GET /api/health[/browser]` · `POST /api/tabs/close` · `GET /api/version` / `POST /api/update`。`POST /api/channels/reload` 是空操作（渠道未移植）；`POST /api/simulate` 未移植，回 501；`POST /mcp` 已实现（见文首表）。
 
 配置：复制 `config.yaml.example` 为 `config.yaml`，放在 hub 根目录（exe / `page/` / `public/` 同级，或用 `AGENT_BRIDGE_ROOT` 指到该目录）；没有 `~/.config` 备用位置，也没有 `--config` 参数。
 环境变量：`AGENT_BRIDGE_WEB_TOKEN`（控制台 token）、`AGENT_BRIDGE_RELEASE_TOKEN`（私有仓库自更新）、`AGENT_BRIDGE_PORT`、`BROWSE_CLI`。飞书/钉钉的 `FEISHU_*` / `DINGTALK_*` 未移植，不会被读。
@@ -232,7 +232,7 @@ rs/hub/src/
   muse.rs hark.rs  两个站点的 adapter：列表/打开/发送确认/转录/状态/decide/改名归档删除
   hub.rs         每站点互斥锁、审批登记、wait_reply 完成判定、事件总线（SSE）
   session.rs     任务缓存 60 s、open 超越、签名 unchanged 读取、5 s 活动缓存
-  web.rs         /api/* 路由 + SSE（重放后发 live 标记）；/mcp 与 /api/simulate 回 501（未移植）
+  web.rs         /api/* 路由 + SSE（重放后发 live 标记）；/api/simulate 回 501（未移植）；/mcp 为 MCP 入口（mcp.rs 协议层）
   federate.rs    多机配对：PIN 握手、pair token、远程站点转发
   tray.rs        系统托盘图标 + 菜单（打开控制台 / 复制 Dashboard URL / 退出）
 page/            页内 JS（浏览器里执行，hub 只当字符串发送；站点改版改这里，不用重编）
@@ -268,7 +268,7 @@ A（你的面板）──── pair token ────▶ B（另一台，可�
 协议：`GET /api/fed/info`、`POST /api/fed/{pair,join,accept,unpair,forget}`、`GET /api/fed/peers`（`rs/hub/src/federate.rs`）。站点键 `:site[@browser]@node`，无浏览器的站点写成 `site@@node` 保证两个 `@`。
 
 ## 已知限制 / 待做
-- **IM 通道未移植**（飞书 / 钉钉 / Runner / stdin REPL，见上）；`/mcp`、主动通知轮询、孤儿标签页提醒、Firefox 也未移植。完整清单见文首功能状态表
+- **IM 通道未移植**（飞书 / 钉钉 / Runner / stdin REPL，见上）；主动通知轮询、孤儿标签页提醒、Firefox 也未移植。完整清单见文首功能状态表
 - 完成判定：文本静默 3 次轮询；长回复中途停顿 >9 s 会提前判定
 - 同站两个任务同时实时显示需要第二个标签页；跨站天然可以
 - Windows 二进制；源码跨平台但 supervisor 的 netstat/taskkill 是 Windows 专用

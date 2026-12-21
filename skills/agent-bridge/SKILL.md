@@ -7,7 +7,23 @@ description: Control the user's logged-in hark.com / muse.ai through the local a
 
 Hub 是用户 Windows 机器上的无模型 Rust 服务（默认 `http://127.0.0.1:3220`，host/port 见 `config.yaml` 的 `web:`），经 OpenCode Browse 扩展驱动 Chromium 系浏览器（Edge / Chrome / Helium 等）里已登录的 hark / muse 页面。
 **页面是真相**：读的是页面转录，发的是真实消息（以用户身份）。
-未移植、不要尝试：MCP（`/mcp` 回 501）、飞书/钉钉等 IM 通道、Firefox。agent 接入只有下面的 HTTP API。
+未移植、不要尝试：飞书/钉钉等 IM 通道、Firefox。agent 接入有两条路：MCP（§0，推荐给 MCP 客户端）或下面的 HTTP API。
+
+## 0. MCP 接入（Streamable HTTP，无状态）
+
+`POST http://127.0.0.1:3220/mcp`，JSON-RPC 2.0，鉴权同控制台 `Authorization: Bearer <token>`（token 来源见 §1）。工具：`ask` / `list_tasks` / `read_transcript` / `send` / `status` / `create_task` / `decide`，语义与下文 HTTP API 一一对应，站点命名见 §2。`ask` 被选择/审批卡打断时返回结构化 `outcome:"awaiting"` + `options`，等用户选了再 `decide`。回复常要几十秒到几分钟，**客户端超时务必调大（≥900s）**，否则消息已发出、回复丢失、重试重复发送。
+
+pi（`~/.pi/agent/mcp.json`）：
+
+```json
+{ "mcpServers": { "agent-bridge": { "url": "http://127.0.0.1:3220/mcp", "headers": { "Authorization": "Bearer <token>" }, "timeout": 900 } } }
+```
+
+Claude Code：
+
+```bash
+claude mcp add --transport http agent-bridge http://127.0.0.1:3220/mcp --header "Authorization: Bearer <token>"
+```
 
 ## 1. 检查与鉴权
 
