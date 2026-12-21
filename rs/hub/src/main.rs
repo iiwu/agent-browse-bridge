@@ -156,6 +156,60 @@ async fn run() -> Result<()> {
         });
     }
 
+    // Page heartbeat: every heartbeatSeconds (default 60, 0 = off) a read-only eval per managed tab so the
+    // browser does not discard/freeze the muse/hark page while idle. Pure local JS, no agent quota. Tabs with
+    // a real relay call inside the interval are skipped; failures back off (x2, cap 5 min) and only the third
+    // consecutive failure escalates to recover(). Coexists with the minutes heartbeat above (relay keepalive).
+    {
+        let seconds = cfg.heartbeat_seconds.unwrap_or(60);
+        if seconds > 0 {
+            let hub = hub.clone(); let browse = browse.clone(); let log = log.clone();
+            tokio::spawn(async move {
+                use std::time::{Duration, Instant};
+                // site -> (consecutive failures, next due)
+                let mut state: HashMap<String, (u32, Instant)> = HashMap::new();
+                loop {
+                    tokio::time::sleep(Duration::from_secs(seconds.min(5))).await;
+                    for site in hub.sites() {
+                        let now = Instant::now();
+                        let (fails, due) = state.get(&site).copied().unwrap_or((0, now));
+                        if now < due { continue; }
+                        let Ok(adapter) = hub.adapter(&site) else { continue };
+                        let tab = adapter.tab_id().to_string();
+                        // Recently used for real work: the page is awake already, check again after the interval.
+                        if let Some(last) = browse.last_call(&tab) {
+                            if last.elapsed() < Duration::from_secs(seconds) {
+                                state.insert(site, (0, last + Duration::from_secs(seconds)));
+                                continue;
+                            }
+                        }
+                        // max_wait 1 ms: never queue behind a send; a busy site is awake by definition.
+                        let b = browse.clone(); let t = tab.clone();
+                        let pinged = hub.with_site(&site, |_a| async move { b.ping(&t).await.map(|_| ()) }, Some(1)).await;
+                        match pinged {
+                            Ok(()) => { state.insert(site, (0, now + Duration::from_secs(seconds))); }
+                            Err(e) if e.to_string().contains("正忙") => {
+                                state.insert(site, (fails, now + Duration::from_secs(seconds)));
+                            }
+                            Err(e) => {
+                                let fails = fails + 1;
+                                log(format!("heartbeat {site}: ping failed ({fails}/3): {e}"));
+                                if fails >= 3 {
+                                    log(format!("heartbeat {site}: recovering tab after 3 failed pings"));
+                                    let _ = hub.with_site(&site, |a| async move { a.recover().await }, Some(1_000)).await;
+                                    state.insert(site, (0, now + Duration::from_secs(seconds)));
+                                } else {
+                                    let backoff = (seconds << fails).min(300);
+                                    state.insert(site, (fails, now + Duration::from_secs(backoff)));
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     let web = cfg.web.clone().unwrap_or_default();
     let host = web.host.clone().unwrap_or_else(|| "127.0.0.1".into());
     let port = std::env::var("AGENT_BRIDGE_PORT").ok().and_then(|p| p.parse().ok()).or(web.port).unwrap_or(3220);

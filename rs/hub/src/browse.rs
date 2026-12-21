@@ -64,6 +64,8 @@ pub struct Browse {
     tab_browser: Arc<Mutex<HashMap<String, String>>>,
     default_browser: Arc<Mutex<Option<String>>>,
     stuck_since: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Last real (non-heartbeat) relay call per tab; the page heartbeat skips tabs used recently.
+    last_call: Arc<Mutex<HashMap<String, Instant>>>,
     starting: Arc<AsyncMutex<()>>,
     starting_at: Arc<Mutex<Option<Instant>>>,
     pub on_call: Option<Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync>>,
@@ -93,6 +95,7 @@ impl Browse {
             tab_browser: Arc::default(),
             default_browser: Arc::default(),
             stuck_since: Arc::default(),
+            last_call: Arc::default(),
             starting: Arc::default(),
             starting_at: Arc::default(),
             on_call: trace,
@@ -105,10 +108,23 @@ impl Browse {
         self.tab_chains.lock().entry(tab.to_string()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
     }
 
+    /// When the tab last had a real (non-heartbeat) relay call, if ever in this process.
+    pub fn last_call(&self, tab: &str) -> Option<Instant> { self.last_call.lock().get(tab).copied() }
+
     /// One call at a time per tab; retries "busy"; re-spawns the relay when it is down; recovers a stuck tab.
     pub async fn call(&self, name: &str, args: Value, timeout_ms: u64) -> Result<Value> {
+        self.call_impl(name, args, timeout_ms, true).await
+    }
+
+    /// Heartbeat variant: same path, but does not count as tab activity for the skip check.
+    pub async fn call_heartbeat(&self, name: &str, args: Value, timeout_ms: u64) -> Result<Value> {
+        self.call_impl(name, args, timeout_ms, false).await
+    }
+
+    async fn call_impl(&self, name: &str, args: Value, timeout_ms: u64, touch: bool) -> Result<Value> {
         let t0 = Instant::now();
         let tab = args.get("tab").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        if touch && !tab.is_empty() { self.last_call.lock().insert(tab.clone(), Instant::now()); }
         // Scope every tab call to the browser that owns the tab id. Two browsers may use the same tab id
         // (`muse` in Edge, `muse-he` in Helium is the convention, but after a browser restart the relay resolves a bare
         // id to whichever browser claimed it first -> "relay error" on the other one). ensure_tab recorded the owner.
@@ -368,6 +384,12 @@ impl Browse {
             }
         }
         Ok(r)
+    }
+
+    /// Page heartbeat: one read-only eval (readyState + composer presence). No navigation, click or reload;
+    /// pure local JS in the page, consumes no agent quota. Short timeout so a hung page fails fast.
+    pub async fn ping(&self, tab: &str) -> Result<Value> {
+        self.call_heartbeat("eval", json!({"tab":tab,"expression":"document.readyState + ':' + (!!document.querySelector('[data-hatch-composer-root] textarea, [data-testid=\"chat-input\"], textarea, [contenteditable=\"true\"]'))"}), 8_000).await
     }
 
     pub async fn navigate(&self, tab: &str, url: &str) -> Result<Value> {

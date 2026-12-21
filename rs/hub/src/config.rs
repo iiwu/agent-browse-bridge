@@ -23,6 +23,9 @@ pub struct Config {
     pub notify: Option<NotifyCfg>,
     pub web: Option<WebCfg>,
     pub heartbeat_minutes: Option<u64>,
+    /// Page heartbeat interval in seconds (read-only eval per managed tab, keeps the page from being
+    /// discarded by the browser while idle). Default 60; 0 disables.
+    pub heartbeat_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
