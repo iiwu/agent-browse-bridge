@@ -1,0 +1,49 @@
+name: ci
+
+# Fast checks on every push and pull request: JS syntax (page scripts + console) and the Rust hub
+# (cargo check + cargo test). Packaging, the --hub smoke test and Releases stay in release.yml,
+# which only runs on main / v* tags.
+on:
+  push:
+    branches: ['**'] # branches only: a v* tag is release.yml's job, no need to check twice
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch/PR makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest # the hub is Windows-only (supervisor/tray Win32, MSVC resource compiler)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # page/**/*.js ({{=...}} placeholders substituted) + public/index.html inline script.
+      # Runs first: it is seconds, and a syntax error there should not wait for a Rust build.
+      - name: Check JavaScript syntax
+        run: node scripts/check-js.mjs
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rs/hub -> target
+
+      - name: cargo check
+        working-directory: rs/hub
+        run: cargo check --locked
+
+      - name: cargo test
+        working-directory: rs/hub
+        run: cargo test --locked

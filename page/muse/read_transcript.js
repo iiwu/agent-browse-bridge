@@ -20,7 +20,11 @@
           const capture = (k) => {
             const b = bubbleOf(k); if (!b) return false;
             const tmp = document.createElement('div'); tmp.innerHTML = b.innerHTML; tmp.querySelectorAll('.sr-only').forEach((x) => x.remove());
-            htmlCache.set(idOf(k), tmp.innerHTML); return true;
+            htmlCache.delete(idOf(k)); htmlCache.set(idOf(k), tmp.innerHTML);
+            // LRU cap: a long-lived tab visiting many threads must not accumulate every bubble forever.
+            // 400 messages is far beyond one transcript window; evicted rows fall back to sr-only text.
+            while (htmlCache.size > 400) htmlCache.delete(htmlCache.keys().next().value);
+            return true;
           };
           // Mounted rows whose html is still growing (a streaming reply) get one more chance before we read.
           if (!window.__abSettle) window.__abSettle = new WeakMap();
@@ -77,7 +81,7 @@
             // Rendered markdown (assistant replies): keep it as sanitized HTML so the console shows the formatting;
             // the plain-text copy then keeps paragraph and list breaks instead of one run-on line.
             let html = '';
-            if (!user) { const cached = el.getAttribute('data-message-id') ? htmlCache.get(el.getAttribute('data-message-id')) : null; const root = cached ? (() => { const d = document.createElement('div'); d.innerHTML = cached; return richRoot(d) || d.firstElementChild; })() : richRoot(el.querySelector('[class*="hatch-chat-groupable-bubble"]')); if (root) { const tmp = document.createElement('div'); tmp.innerHTML = root.innerHTML; html = sanitize(tmp); text = htmlToText(html); } }
+            if (!user) { const cached = el.getAttribute('data-message-id') ? htmlCache.get(el.getAttribute('data-message-id')) : null; const root = cached ? (() => { const d = document.createElement('div'); d.innerHTML = cached; return richRoot(d) || d.firstElementChild; })() : richRoot(el.querySelector('[class*="hatch-chat-groupable-bubble"]')); if (root) { const sc = sanitizeCached(root.innerHTML); html = sc.html; text = sc.text; } }
             // Choices the agent offered at the end of this reply: still open, or already answered (selected).
             const info = el.getAttribute('data-message-role') === 'assistant' ? choiceInfo(el) : null;
             const approval = info && info.messageId ? { messageId: info.messageId, summary: text.slice(0, 1500), options: info.options, selected: info.selected, kind: 'choice', yesOption: info.options[0], noOption: info.options[info.options.length - 1] } : undefined;
@@ -104,11 +108,8 @@
           for (const m of msgs) {
             for (const a of (m.attachments || [])) {
               if (a.kind !== 'image' || !a._img) continue;
-              try {
-                const im = a._img; const w = Math.min(480, im.naturalWidth); const h = Math.max(1, Math.round(w * im.naturalHeight / im.naturalWidth));
-                const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(im, 0, 0, w, h);
-                a.thumb = c.toDataURL('image/jpeg', 0.82);
-              } catch (e) { /* tainted canvas or decode failure: keep href */ }
+              const thumb = thumbOf(a._img); // cached by src (see _rich.js); '' = tainted/not decoded, keep href
+              if (thumb) a.thumb = thumb;
               delete a._img;
             }
           }

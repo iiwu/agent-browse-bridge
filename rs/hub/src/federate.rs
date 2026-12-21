@@ -181,6 +181,20 @@ impl Federate {
         serde_json::from_str(&text).map_err(|e| anyhow!("peer {}: bad json: {e}", peer.name))
     }
 
+    /// GET a binary response from a paired peer (attachment download): (content-type, bytes) verbatim.
+    pub async fn call_bytes(&self, node: &str, path: &str) -> Result<(String, Vec<u8>)> {
+        let peer = self.peers.lock().get(node).cloned().ok_or_else(|| anyhow!("peer {node} not paired"))?;
+        let url = format!("http://{}/api/{}", peer.addr, path);
+        let resp = self.http.get(&url).header("User-Agent", "agent-bridge-fed").bearer_auth(&peer.token)
+            .timeout(Duration::from_secs(180)).send().await.map_err(|e| anyhow!("peer {} unreachable: {e}", peer.name))?;
+        let status = resp.status();
+        let mime = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+        let bytes = resp.bytes().await.map_err(|e| anyhow!("peer {}: {e}", peer.name))?.to_vec();
+        if !status.is_success() { bail!("peer {}: {} {}", peer.name, status, String::from_utf8_lossy(&bytes).chars().take(300).collect::<String>()); }
+        self.peers.lock().get_mut(node).map(|p| p.last_seen = Some(now_ms()));
+        Ok((mime, bytes))
+    }
+
     /// Reach a peer we are NOT yet paired with (pairing handshake only).
     pub async fn call_unpaired(&self, addr: &str, method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Result<(u16, Value)> {
         let url = format!("http://{}/api/{}", normalize_addr(addr)?, path);

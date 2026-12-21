@@ -240,27 +240,39 @@ impl Sessions {
         let chat_key2 = chat_key.clone();
         // Hold the machine awake for the whole send+wait (released on drop, including error paths).
         let _wake = crate::hub::WakeGuard::acquire(self.prevent_sleep);
+        // A choice/approval interrupts the wait (on_tick returns false): remember it so the caller gets
+        // {outcome:"awaiting", awaiting, options, text:<partial>} instead of a fake empty "done".
+        let awaiting: Arc<Mutex<Option<ApprovalRequest>>> = Arc::new(Mutex::new(None));
+        let awaiting2 = awaiting.clone();
         let (reply, timed_out) = self.hub.with_site(&r.site, |a| async move {
             a.ensure_ready().await?;
             a.open_task(&task).await?;
             if !files2.is_empty() { a.upload_files(&task, &files2).await?; }
             a.send(&text2).await?;
-            let (text_out, timed_out, _ms, interrupted) = wait_reply(a.clone(), &text2, &tracker, |s| {
+            let (text_out, timed_out, _ms, _interrupted) = wait_reply(a.clone(), &text2, &tracker, |s| {
                 if let Some(ap) = &s.approval {
                     hub.approvals.lock().insert(chat_key2.clone(), crate::hub::Pending { site: r.site.clone(), task: task.clone(), approval: ap.clone() });
+                    *awaiting2.lock() = Some(ap.clone());
                     return false;
                 }
                 true
             }).await?;
-            if !timed_out && text_out.is_empty() && interrupted { Ok((String::new(), false)) } else { Ok((text_out, timed_out)) }
+            Ok((text_out, timed_out))
         }, None).await?;
         let label = if reply.is_empty() { 0 } else { reply.chars().count() };
         let secs = t0.elapsed().as_secs();
+        let pending = awaiting.lock().take();
         if timed_out { self.hub.bus.log("error", format!("{chat_key} timed out in {secs}s · {label} chars")); }
+        else if pending.is_some() { self.hub.bus.log("info", format!("{chat_key} awaiting decision in {secs}s · {label} chars")); }
         else { self.hub.bus.log("info", format!("{chat_key} done in {secs}s · {label} chars")); }
         let text_out = if timed_out { String::new() } else { reply };
-        self.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": chat_key, "text": text_out, "timedOut": timed_out, "site": r.site, "task": task_name }));
         let _ = timeout_ms;
+        if let Some(ap) = pending {
+            let kind = match ap.kind { ApprovalKind::Choice => "choice", ApprovalKind::Approval => "approval" };
+            self.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": chat_key, "text": text_out, "timedOut": false, "outcome": "awaiting", "awaiting": kind, "options": ap.options, "messageId": ap.message_id, "site": r.site, "task": task_name }));
+            return Ok(json!({ "outcome": "awaiting", "awaiting": kind, "options": ap.options, "text": text_out, "messageId": ap.message_id, "summary": ap.summary, "timedOut": false, "elapsedMs": t0.elapsed().as_millis() as u64 }));
+        }
+        self.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": chat_key, "text": text_out, "timedOut": timed_out, "site": r.site, "task": task_name }));
         Ok(json!({ "outcome": if timed_out { "timeout" } else { "done" }, "text": text_out, "timedOut": timed_out, "elapsedMs": t0.elapsed().as_millis() as u64 }))
     }
 
@@ -289,6 +301,16 @@ impl Sessions {
         }
     }
 
+    /// Stop the reply generating in this task. Deliberately NOT under the site lock: an ask/send holds it
+    /// while waiting for that reply, so queueing here would stop nothing until the reply finished anyway.
+    /// The adapter's stop() is a bare eval; the showing check keeps it from stopping another chat's reply.
+    pub async fn stop(&self, r: &TaskRef) -> Result<()> {
+        let (task, a) = self.resolve(r).await?;
+        if !a.caps().stop { bail!("[{}] 不支持停止生成", r.site); }
+        if !a.shows_task(&task).await.unwrap_or(false) { bail!("[{}] 标签页当前不在「{}」，没有可停止的生成", r.site, task.name); }
+        a.stop().await
+    }
+
     pub async fn download(&self, r: &TaskRef, file: &str) -> Result<DownloadedFile> {
         let (task, _) = self.resolve(r).await?;
         let file = file.to_string();
@@ -297,10 +319,11 @@ impl Sessions {
 
     /// Rename / archive / delete a thread on the site itself (no hub copy); the task cache for that site is dropped.
     /// Create a new task on the site; the tab is left showing it. Returns the created task.
-    pub async fn create(&self, site: &str) -> Result<Task> {
+    pub async fn create(&self, site: &str, first_text: &str) -> Result<Task> {
         let a = self.hub.adapter(site)?;
         if !a.caps().create { bail!("[{}] 不支持新建会话", site); }
-        let task = self.hub.with_site(site, |a| async move { a.create_task().await }, None).await?;
+        let first_text = first_text.to_string();
+        let task = self.hub.with_site(site, |a| async move { a.create_task(&first_text).await }, None).await?;
         self.task_cache.lock().remove(site);
         self.drop_current_cache();
         Ok(task)

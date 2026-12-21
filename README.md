@@ -2,7 +2,32 @@
 
 无模型的本地 Hub：通过 Browse 扩展遥控你自己浏览器里已登录的 **hark.com / muse.ai**，以「站点任务」为中心收发消息、读转录、改名/归档/删除，提供 Web 控制台。
 
-**一个 2.4 MB 的 `agent-bridge.exe`，两个角色**：不带参数 = supervisor（单实例、健康检查、挂了重启、**自动更新**）；`--hub` = hub 本体。Rust 实现，不需要 Node（仅安装开机自启的脚本用到一次）。
+**一个 2.4 MB 的 `agent-bridge.exe`，两个角色**：不带参数 = supervisor（单实例、健康检查、挂了重启、**自动更新**）；`--hub` = hub 本体。Rust 实现，运行时不需要 Node（Node 只在 CI 里做 JS 语法检查）。仓库里已没有 Node hub 的源码；下文若提到 `src/*.ts`，那是 Node 版时期的历史记录。
+
+## 功能状态（Rust hub，以代码为准）
+
+✅ 已实现 · 🟡 已实现、待实机验证 · ❌ 未移植（Node 版有、Rust 版没有）。下文的长篇记录含 Node 版时期的实现细节，与本表冲突时以本表为准。
+
+| 功能 | 状态 | 说明 |
+|---|---|---|
+| supervisor（单实例、健康检查、退避重启）+ hub + 系统托盘 + 自更新 + install.ps1 | ✅ | 托盘菜单「复制 Dashboard URL」为 🟡 待实机验证 |
+| hark.com / muse.ai：任务列表、打开、发送+等待回复、转录（含向上加载历史）、activity / 额度 blocked | ✅ | 经 Browse 扩展驱动已登录的 Chromium 标签页 |
+| muse 新建 side chat、重命名 / 归档 / 恢复归档 / 删除 | 🟡 | hark 页面上没有这些操作，`caps` 全 false |
+| 审批 / 选择卡片代点（`decide`） | 🟡 | 未在真实 hark 审批上验证（见下文） |
+| Web 控制台：对话 / 配置 / 诊断 / 节点、SSE、主题、响应式 | ✅ | 配置表单可保存；「重载渠道」是空操作（渠道未移植） |
+| 控制台多 tab 钉选会话（≤8，跨站点/节点）、agent 状态栏、lastPing、需重新登录横幅 | 🟡 | |
+| 附件上传（控制台 multipart）/ 附件下载 / 停止生成（`/api/session/stop`） | 🟡 | |
+| HTTP API：`/api/ask`、`/api/tasks`、`/api/session/*`、`/api/status`、`/api/config`、`/api/health[/browser]`、SSE | ✅ | `/api/simulate` 未移植，回 501 |
+| 多浏览器（Edge / Helium / Chrome 等 Chromium，`站点@浏览器`） | ✅ | 每浏览器每站点一个标签页，重复标签自动清理 |
+| 多机 federation（PIN 配对、远程站点读写） | ✅ | 见下文「多台机器」 |
+| 页面心跳 `heartbeatSeconds`、等待回复防睡眠 `preventSleep`、relay 保活 `heartbeatMinutes` | 🟡 | |
+| CI（`.github/workflows/ci.yml`：JS 语法检查 + `cargo check` / `cargo test`） | 🟡 | 待首次在 GitHub 上运行验证；打包/发版仍是 release.yml |
+| **MCP**（`POST /mcp`） | ❌ 未移植 | 回 501；agent 接入目前用 `POST /api/ask` |
+| **飞书 / 钉钉** IM 通道（含 `/tasks` `/use` 等指令） | ❌ 未移植 | `channels:` 配置段只解析不生效 |
+| **Runner** 渠道、**stdin REPL**（`console` 渠道） | ❌ 未移植 | |
+| **主动通知**轮询推送、**孤儿标签页**提醒 | ❌ 未移植 | `notify:` 配置段只解析不生效，`/api/status.notify` 恒为 null |
+| **Firefox**（BiDi 路线） | ❌ 未移植 / 已退役 | 只支持 Chromium 系 + Browse 扩展；下文 Firefox 记录为历史 |
+| pi 扩展命令（`/muse` `/hark` 等） | — | 不在本仓库（本机 `~/.pi` 扩展）；其依赖的 `/api/ask` 已实现，MCP 入口未移植 |
 
 ## 前置
 - Windows 10/11 + PowerShell 5.1（系统自带）；**不需要 Node**
@@ -37,7 +62,7 @@ agent-bridge.exe                            # supervisor：拉起自己的 --hub
 ### 更新
 hub 启动 30 s 后及之后每 6 h 查一次 GitHub Releases；控制台页头显示 `v0.2.4`，有新版本时变成 `v0.2.4 → v0.2.5` 的胶囊并出现提示条。点它 → hub 从 Release 下载 `agent-bridge-<ver>-windows-x86_64.zip` → 解出 exe 写到 `agent-bridge.new.exe` → 留下 `agent-bridge.update` 标记 → supervisor 发现标记后 kill 子进程、把 `.new` 换成 `.exe`、重启 hub（实测 0.2.2 → 0.2.3 **17 s**，含下载；控制台 4 s 后自动刷新）。
 公开仓库不需要任何配置。**私有仓库**要配 `web.releaseToken`（或环境变量 `AGENT_BRIDGE_RELEASE_TOKEN`，一个有 repo 读权限的 GitHub token）：GitHub 对匿名请求一律 404，且 `browser_download_url` 对私有仓库永远 404，所以下载走 `api.github.com/…/releases/assets/<id>` + `Accept: application/octet-stream`（两条路径代码都走，有无 token 自动切换）。
-CI：推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建（`--locked`，改版本号记得让 Cargo.lock 跟上）、冒烟（`--hub` 在 :3299 回答 health）、打包（exe + page + public + config.example + scripts）、发 Release。首个正式包是 `v0.2.5`（0.2.0–0.2.3 是验证更新链路时的中间版本，可删）。公开仓库匿名更新实测 0.2.3 → 0.2.4：32 s。
+CI：每次 push / PR → [ci.yml](.github/workflows/ci.yml)（windows-latest：`node scripts/check-js.mjs` 查 `page/**/*.js` 与控制台内嵌 JS 语法，`cargo check` + `cargo test`）；推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建（`--locked`，改版本号记得让 Cargo.lock 跟上）、冒烟（`--hub` 在 :3299 回答 health）、打包（exe + page + public + config.example + scripts）、发 Release。首个正式包是 `v0.2.5`（0.2.0–0.2.3 是验证更新链路时的中间版本，可删）。公开仓库匿名更新实测 0.2.3 → 0.2.4：32 s。
 
 ## Web 控制台（单文件 HTML，无前端依赖）
 启动后日志打印带 token 的地址（可用 `web.token` 或环境变量 `AGENT_BRIDGE_WEB_TOKEN` 固定 token）。仅监听 127.0.0.1，API 需要 `Authorization: Bearer <token>`。
@@ -47,7 +72,7 @@ CI：推 `v*` tag → [release.yml](.github/workflows/release.yml) 构建（`--l
 | 布局：顶部 tab = 状态 / 对话 / 日志 / Browser 调用（带未读计数，打开即清零）/ 渠道配置；原来的底部日志条已移除；高度不再是 `calc(100vh - Npx)` 估算：body → main → section → .debug 是一条 flex 列，对话列始终贴到视口真实底部（手机上 body 高度跟随 `--vvh` = visualViewport.height，键盘弹出时随之收缩）。对话标题栏「☰ 隐藏列表」可收起左侧任务列表让对话占满宽度（持久化 `agent_bridge_hidelist`；手机上列表与对话本就互斥，不显示该按钮）。Browser 调用面板显示所有 relay 调用：发送引起的带 chatKey（鼠标悬停工具名可见），控制台自己的读取/状态轮询不带 chatKey，一律显示。
 
 对话 | **以站点任务为中心**：左栏按 hark.com / muse.ai 分组列出任务（IM 会话以标签形式挂在所绑定的任务上）；选中即加载该任务在网页上的对话（角色/时间/日期分隔/附件芯片），向上滚动自动加载更早历史（localStorage 缓存，避免重复读取）；底部输入框直接发送；底部“日志 / Browser 调用”面板默认折叠，点开展开为两个 tab |
-| 渠道配置 | 表单编辑 config.yaml（渠道开关、飞书/钉钉凭据、白名单、默认任务、tracker、端口），保存 / 保存并热重载渠道；密钥以掩码显示，掩码或留空 = 保留原值 |
+| 渠道配置 | 表单编辑 config.yaml（渠道开关、飞书/钉钉凭据、白名单、默认任务、tracker、端口），保存生效（渠道相关项要等渠道移植后才起作用，「保存并重载渠道 / 仅重载渠道」目前是空操作）；密钥以掩码显示，掩码或留空 = 保留原值 |
 
 主题：页头 ☀/☾ 切换 Light / Dark，跟随系统偏好，选择记在 localStorage。
 
@@ -89,7 +114,7 @@ muse 的外链经过跳转器 `https://l.meta.ai/?u=<编码后的地址>&h=…`�
 
 显示设置（仅桌面）：表头的「气泡 520/640/760/960」改 CSS 变量 `--bw`，气泡、选项卡片、附件芯片和对话栏宽度（`--bw + 248px`）一起变，按浏览器存 localStorage；手机上该项隐藏，气泡仍按屏幕百分比。Browser 调用记录：时间、工具名、耗时固定单行，只有参数列在内容长时才换行。
 
-`scripts/readstate-check.ts`：不发消息，直接把 muse 适配器的 activity / readState / readTranscript 页面 JS 跑在真实标签页上（`npx tsx scripts/readstate-check.ts <marker> [baselineId]`），改适配器后先跑它。
+【Node 版工具，不在本仓库】`scripts/readstate-check.ts`：不发消息，直接把 muse 适配器的 activity / readState / readTranscript 页面 JS 跑在真实标签页上（`npx tsx scripts/readstate-check.ts <marker> [baselineId]`），改适配器后先跑它。
 
 额度/付费墙：两站 `activity()` 用 `elementFromPoint` 探输入框中心是否被别的元素盖住，盖住且文本含 limit/upgrade/reset/quota 等 → `activity.blocked` = 那段文案；控制台显示红色横幅并把输入框占位改成「暂时无法发送」；`send()` 先查 blocked，直接抛「无法发送——<原因>」（之前会表现为 fill 聚焦失败，等 10 分钟超时）。发送现在有确认：提交后 8 秒内转录必须出现新行且含该文本，否则重试一次，再失败就报错。Hub 处理消息的异常现在同时进日志并以 ⚠️ toast 显示在控制台。
 
@@ -115,7 +140,7 @@ muse 的外链经过跳转器 `https://l.meta.ai/?u=<编码后的地址>&h=…`�
 
 **诊断页「标签页」卡片**：列出 Hub 管着的站点标签页（muse / hark，带「站点」标签、Edge 标签组名、常显/常开/借出中）和 relay 看得到的其他标签页（含本控制台页，带「控制台」标签），非站点标签页每行有「关闭」按钮 → `POST /api/tabs/close {tab:<数字 id>}`（只收数字 id，站点标签页不可从这里关）。不自动关：控制台本身就开在浏览器标签页里，按地址自动关会误伤。
 
-**stdin REPL 通道**（渠道 id `console`，`you>` 提示符）只在交互式终端里启动（`npm run console` 或手动 `npx tsx src/index.ts`，判定 `process.stdin.isTTY`）；supervisor 拉起的 Hub 没有终端，不再注册这个通道，诊断页「渠道」卡片在 IM 启用前显示「无」。
+【Node 版，未移植】**stdin REPL 通道**（渠道 id `console`，`you>` 提示符）只在交互式终端里启动（`npm run console` 或手动 `npx tsx src/index.ts`，判定 `process.stdin.isTTY`）；supervisor 拉起的 Hub 没有终端，不再注册这个通道，诊断页「渠道」卡片在 IM 启用前显示「无」。
 
 **Firefox 上的并发 = 同一条 BiDi 连接（重复发送的根因，2026-12-15）**：BiDi 一条连接一次只跑一个命令；同一 Firefox 里 muse 的 send 排在前面时，hark 的 send 确认轮询（`signature()` + `readState()`）在 8s 窗口内得不到回答 → `waitFor` 把异常当"还没到" → **第二次 fillSubmit → 重复消息**。两层修：① `BrowseClient.call()` 对 `tabBrowser` 已知的 tab 再按 **浏览器** 链一条（`tabChains['browser:<id>']`），同一 Firefox 的两个 tab 不再并发；② hark/muse 的 `send()` 重试前先 `readState().sawUser`，页面已有这条就当成功（读超时不该让用户吃一条重复）。
 **muse 在 Firefox 上发不出去（未解决）**：`fill+submit`、`press Enter`、点它自己的 Send 按钮都一样——气泡永远 "Still sending"（`aria-busy=true`），**没有任何 fetch/WS 发出**（Edge 上发送会打 `/api/hatch/vm/wake`，Firefox 上从未调用），bundle 里没有 `navigator.webdriver` 字样。读完全正常（40 条、markdown 都有）。结论：Firefox 的 muse 只读；要发用 Edge 的 muse。Firefox 的 hark 发送正常，且**额度独立于 Edge**（那边 9% 已用，Edge 那边已耗尽）——所以是两个不同账号或不同额度池。
@@ -134,19 +159,19 @@ muse 的外链经过跳转器 `https://l.meta.ai/?u=<编码后的地址>&h=…`�
 
 **Hub 日志落盘**：`bus.sink` 把每条 `bus.log` 写到 stdout → supervisor 收进 `logs/hub-<日期>.log`（之前只有启动横幅，Hub 死掉的原因查不到）；`unhandledRejection` / `uncaughtException` / `main()` 失败带时间戳打 `fatal` 后 exit 1；supervisor.log 记 `hub exit code=… after Ns`。
 
-**Edge 会话恢复的孤儿页**：Edge「继续上次打开的页面」会把历史标签页原样带回，Browse 不认它们（新 tabId、无 debugger），`tabs close` 对它们无效；**扩展的接管入口只有一个：用户站在那个页上点工具栏的 browse 按钮（`chrome.action.onClicked` → `toolbar.clicked`），没有 URL 匹配、没有「接管全部」**，这是它的安全边界。Edge 的 UIAutomation 只暴露标签标题和用户起的组名（没有 tabId / URL），所以 Hub 自己的页和恢复的孤儿页在脚本眼里**无法区分**——按标题关过一次，把 Hub 的页一起关了。现在 `src/orphans.ts`：启动 45s 后及之后每 10 分钟，用 `scripts/count-site-tabs.mjs`（UIAutomation 数「Chat · Hark / Chat — 豆包」标题的标签页）和 `browse listTabs()` 的数量比对，多出来的只**提醒**（控制台 toast + 浏览器通知 + 日志「Edge 恢复了 N 个旧的站点页面，请在 Edge 里关掉」），不动手关。
+**Edge 会话恢复的孤儿页**：Edge「继续上次打开的页面」会把历史标签页原样带回，Browse 不认它们（新 tabId、无 debugger），`tabs close` 对它们无效；**扩展的接管入口只有一个：用户站在那个页上点工具栏的 browse 按钮（`chrome.action.onClicked` → `toolbar.clicked`），没有 URL 匹配、没有「接管全部」**，这是它的安全边界。Edge 的 UIAutomation 只暴露标签标题和用户起的组名（没有 tabId / URL），所以 Hub 自己的页和恢复的孤儿页在脚本眼里**无法区分**——按标题关过一次，把 Hub 的页一起关了。Node 版 `src/orphans.ts`（**未移植**，Rust hub 没有孤儿页提醒）：启动 45s 后及之后每 10 分钟，用 `scripts/count-site-tabs.mjs`（UIAutomation 数「Chat · Hark / Chat — 豆包」标题的标签页）和 `browse listTabs()` 的数量比对，多出来的只**提醒**（控制台 toast + 浏览器通知 + 日志「Edge 恢复了 N 个旧的站点页面，请在 Edge 里关掉」），不动手关。
 
-**Runner 渠道**（`src/channels/runner.ts`，config `channels.runner: { enabled, missions: [id…], allow, cli }`）：Runner 没有 mission 外进程可读的 inbox（`msg read` 仅成员可用），但 `mission feed <id> --watch --since <offset> --types message` 对外部开放、按行推 JSON，`msg post --mission <id>` 以用户身份写 feed。渠道跟指定 mission 的 feed，消息里含 `@agent-bridge` 即为命令，正文 = mention 之后的文本（`hey @agent-bridge /tasks` → `/tasks`；`/tasks @agent-bridge` 亦可）；chatKey `runner:<mission>`，每个 mission 独立绑定任务。回复 `msg post`（发信人是成员 handle 时带 `--to`，`human` 则直接进 feed）。**Runner 拒绝开头的 `@<非成员 handle>`**（"is not a message recipient"），所以触发词必须放句中；要想用 `@agent-bridge` 开头，把 Hub 注册成 crew 成员。启动时先取各 mission 的最新 offset，历史不当命令重放；feed 结束（mission 归档/停止）10s 后重连。端到端实测：`hey @agent-bridge /tasks` → 2s 回任务列表。
+【Node 版，未移植】**Runner 渠道**（`src/channels/runner.ts`，config `channels.runner: { enabled, missions: [id…], allow, cli }`）：Runner 没有 mission 外进程可读的 inbox（`msg read` 仅成员可用），但 `mission feed <id> --watch --since <offset> --types message` 对外部开放、按行推 JSON，`msg post --mission <id>` 以用户身份写 feed。渠道跟指定 mission 的 feed，消息里含 `@agent-bridge` 即为命令，正文 = mention 之后的文本（`hey @agent-bridge /tasks` → `/tasks`；`/tasks @agent-bridge` 亦可）；chatKey `runner:<mission>`，每个 mission 独立绑定任务。回复 `msg post`（发信人是成员 handle 时带 `--to`，`human` 则直接进 feed）。**Runner 拒绝开头的 `@<非成员 handle>`**（"is not a message recipient"），所以触发词必须放句中；要想用 `@agent-bridge` 开头，把 Hub 注册成 crew 成员。启动时先取各 mission 的最新 offset，历史不当命令重放；feed 结束（mission 归档/停止）10s 后重连。端到端实测：`hey @agent-bridge /tasks` → 2s 回任务列表。
 
-**Hub 自带 MCP**（`src/mcp.ts`，`POST http://127.0.0.1:3220/mcp`，Streamable HTTP、无状态、JSON body，鉴权同控制台 Bearer）：任何会说 MCP 的 agent 配一个 URL + token 就得到 `list_tasks`（带 主对话 / project / side chat 标注）/ `chat({text, site?, task?, timeoutMs?})` / `read_task({task, site?, limit?})`（把浏览器切到该任务并返回最近 N 条转录，默认 12、最多 60，每条截 600 字）/ `list_sessions`。`chat` 发一条并等回复（Hub 内部 `ask()`：先 router.set 绑定再 hub.handle，收集回复后返回，`outcome` done|timeout，上限 15 分钟），和 `POST /api/ask` 共用同一逻辑。接入：pi `~/.pi/agent/mcp.json` → `{"url":"http://127.0.0.1:3220/mcp","headers":{"Authorization":"Bearer <token>"}}`（已配）；Claude Code `claude mcp add --transport http agent-bridge http://127.0.0.1:3220/mcp --header "Authorization: Bearer <token>"`；Codex `~/.codex/config.toml` → `[mcp_servers.agent-bridge] url = "http://127.0.0.1:3220/mcp"` + `http_headers`。只支持 stdio 的 agent 用 `scripts/mcp-server.mjs`：stdin/stdout ↔ `/mcp` 的薄代理（env `AGENT_BRIDGE_TOKEN`），不再复制工具逻辑。另带 agent skill `skills/agent-bridge/SKILL.md`（装到 `~/.agents/skills/agent-bridge/`）：Claude Code / Codex / Droid 等读到就知道入口、token 来源和「默认只读」规则。
+【Node 版，未移植——Rust hub 的 `/mcp` 回 501】**Hub 自带 MCP**（`src/mcp.ts`，`POST http://127.0.0.1:3220/mcp`，Streamable HTTP、无状态、JSON body，鉴权同控制台 Bearer）：任何会说 MCP 的 agent 配一个 URL + token 就得到 `list_tasks`（带 主对话 / project / side chat 标注）/ `chat({text, site?, task?, timeoutMs?})` / `read_task({task, site?, limit?})`（把浏览器切到该任务并返回最近 N 条转录，默认 12、最多 60，每条截 600 字）/ `list_sessions`。`chat` 发一条并等回复（Hub 内部 `ask()`：先 router.set 绑定再 hub.handle，收集回复后返回，`outcome` done|timeout，上限 15 分钟），和 `POST /api/ask` 共用同一逻辑。接入：pi `~/.pi/agent/mcp.json` → `{"url":"http://127.0.0.1:3220/mcp","headers":{"Authorization":"Bearer <token>"}}`（已配）；Claude Code `claude mcp add --transport http agent-bridge http://127.0.0.1:3220/mcp --header "Authorization: Bearer <token>"`；Codex `~/.codex/config.toml` → `[mcp_servers.agent-bridge] url = "http://127.0.0.1:3220/mcp"` + `http_headers`。只支持 stdio 的 agent 用 `scripts/mcp-server.mjs`：stdin/stdout ↔ `/mcp` 的薄代理（env `AGENT_BRIDGE_TOKEN`），不再复制工具逻辑。另带 agent skill `skills/agent-bridge/SKILL.md`（装到 `~/.agents/skills/agent-bridge/`）：Claude Code / Codex / Droid 等读到就知道入口、token 来源和「默认只读」规则。
 
 **pi 扩展命令（推荐的日常入口）**：`~/.pi/agent/extensions/agent-bridge.ts` 注册 8 个斜杠命令（muse / hark 两组对称），**不经过模型**，直接调 Hub：`/muse <消息>`、`/muse-chat <任务名>：<消息>`（任务名到 `：`/`:`/`|` 为止，含空格用「」）、`/muse-read <任务名> [条数]`（看转录，不发送）、`/muse-tasks`；`/hark <消息>`、`/hark-chat <项目名>：<消息>`、`/hark-read [项目名] [条数]`、`/hark-tasks`。`*-tasks` 只列本站并重新编号。
 
 **当前线程**：每站一个，默认 Main chat。`/<site>-use <编号|名字>` 切换（编号 = `/<site>-tasks` 的编号，列表里当前线程标 `*`）、`/<site>-cur` 查看、`/<site>-main` 回主对话；`/<site> <消息>` 发到当前线程，`/<site>-chat <名字>：<消息>` 发送并切换，`/<site>-read` 不带名字读当前线程（单个数字 = 条数）。`/<site>-use` 和 `/<site>-main` 切换后会把目标线程**最后 2 条上屏**（接的是哪句话一目了然；`/<site>-chat` 不预览，回复马上就来）。**编号是稳定的**：主对话固定 1，其余按名字排序——站点按最近活动列线程，若按站点顺序编号，每用一次都会漂移（实测 SongBird 用过一次就从 3 跳到 2）。状态写进会话条目（`pi.appendEntry('agent-bridge-state')`，`session_start` 时恢复），`/reload`、`/resume` 后保留。pi 命令参数用空格分隔（`/muse-use 3`，不是冒号）。命令输出进 LLM 上下文并落盘（自定义消息 `display:true`），命令行本身不记；所以模型下一轮能看到 muse 的回复。回复用 `pi.sendMessage({customType:'agent-bridge-muse', display:true}, {deliverAs:'followUp', triggerTurn:false})` 进会话：显示成一条消息、进 LLM 上下文、不触发模型回合；等待期间页脚 `⏳ 等待 muse:… 回复…`。token/URL 从 `~/.pi/agent/mcp.json` 的 agent-bridge 条目读（或 env `AGENT_BRIDGE_TOKEN`/`AGENT_BRIDGE_URL`）。在**任何** pi chat 里可用（Runner 或终端），包括 muse role 的 chat——想确定性行为就用命令，想自然语言就用 role 中继。rpc 模式验证：`/muse-read Automation test ping 2` → 1s 转录；`/muse-chat Automation test ping：…` → 发一次、13s 回、零模型调用。测试扩展命令时 stdin 要保持打开（`(printf …; sleep N) | pi --mode rpc`），否则 pi 在 handler 完成前退出。
 
-**MCP prompts**（`src/mcp.ts`，`prompts/list` / `prompts/get`）：`list-tasks` / `read-task` / `chat` / `back-to-main`，是给会把 MCP prompts 显示成斜杠命令的客户端用的（Claude Code `/mcp__agent-bridge__<name>`）；**pi 不读 MCP prompts**，pi 用上面的扩展命令（之前试过 prompt templates，和扩展命令重名，已删）。
+【Node 版，未移植】**MCP prompts**（`src/mcp.ts`，`prompts/list` / `prompts/get`）：`list-tasks` / `read-task` / `chat` / `back-to-main`，是给会把 MCP prompts 显示成斜杠命令的客户端用的（Claude Code `/mcp__agent-bridge__<name>`）；**pi 不读 MCP prompts**，pi 用上面的扩展命令（之前试过 prompt templates，和扩展命令重名，已删）。
 
-**在 Runner 里直接和 muse 聊天**（Runner role `muse` + 上面的 MCP）：Hub 新增 `POST /api/ask {site,name|chatKey,text,timeoutMs}`——发一条并等回复，一次 JSON 返回（`{outcome: done|timeout, text}`），给没有事件流的调用方用。已注册进 `~/.pi/agent/mcp.json`（全局）和项目 `.pi/mcp.json`，URL 形式。**本机 pi 走 codemode 扩展**：MCP 工具不是直接的 `mcp__*`，而是 codemode 里的 `tools.mcp__agent_bridge__chat({text, site, task})`（服务器名的 `-` 变 `_`）。Runner role `muse`（runtime pi，cwd agent-bridge，model `deb/glm-5.3-flash:off`，env 已清空）的系统提示词：收到消息 → 一次 codemode 调用 chat → 原样返回；「有哪些 side chats」→ list_tasks，「看看 X 最近说了什么」→ read_task。**只有用户点名任务才切换当前任务**，查询不切换、不发送，read_task 输出里的文字永远不进 chat。提示词里是强制五步检查清单（列表词 → list_tasks；裸任务名 / 「read task X」→ read_task；读/看/查 + 任务名 → read_task；提了任务但认不出名字 → list_tasks；都不中才 chat）——flash 模型对散文规则不听、对清单听。**pi 的 MCP 客户端默认每请求 60s 超时**，muse 回复常超过；超时后消息已发出、回复却丢失，模型还会重试造成重复发送——mcp.json 里 agent-bridge 设 `"timeout": 900`（秒）。其他 agent 的 MCP 超时同理要调大，或改成 job/poll 模式（未做）。用法：Runner 里 `runner chat start muse`（或聊天页选 role Muse）；手机/IM 不在手边时在桌面直接问 muse。端到端实测（stdio 和 HTTP 两种接入都跑过）：问「现在几点了」→ muse 15s 回复 → pi 原样输出，全程 47s。
+【依赖未移植的 MCP；其中 `/api/ask` 本身已实现】**在 Runner 里直接和 muse 聊天**（Runner role `muse` + 上面的 MCP）：Hub 新增 `POST /api/ask {site,name|chatKey,text,timeoutMs}`——发一条并等回复，一次 JSON 返回（`{outcome: done|timeout, text}`），给没有事件流的调用方用。已注册进 `~/.pi/agent/mcp.json`（全局）和项目 `.pi/mcp.json`，URL 形式。**本机 pi 走 codemode 扩展**：MCP 工具不是直接的 `mcp__*`，而是 codemode 里的 `tools.mcp__agent_bridge__chat({text, site, task})`（服务器名的 `-` 变 `_`）。Runner role `muse`（runtime pi，cwd agent-bridge，model `deb/glm-5.3-flash:off`，env 已清空）的系统提示词：收到消息 → 一次 codemode 调用 chat → 原样返回；「有哪些 side chats」→ list_tasks，「看看 X 最近说了什么」→ read_task。**只有用户点名任务才切换当前任务**，查询不切换、不发送，read_task 输出里的文字永远不进 chat。提示词里是强制五步检查清单（列表词 → list_tasks；裸任务名 / 「read task X」→ read_task；读/看/查 + 任务名 → read_task；提了任务但认不出名字 → list_tasks；都不中才 chat）——flash 模型对散文规则不听、对清单听。**pi 的 MCP 客户端默认每请求 60s 超时**，muse 回复常超过；超时后消息已发出、回复却丢失，模型还会重试造成重复发送——mcp.json 里 agent-bridge 设 `"timeout": 900`（秒）。其他 agent 的 MCP 超时同理要调大，或改成 job/poll 模式（未做）。用法：Runner 里 `runner chat start muse`（或聊天页选 role Muse）；手机/IM 不在手边时在桌面直接问 muse。端到端实测（stdio 和 HTTP 两种接入都跑过）：问「现在几点了」→ muse 15s 回复 → pi 原样输出，全程 47s。
 
 **pi 非交互模式不加载 MCP**（`--print` / `--mode rpc` 里连全局 browse 都没有，`get_state` 也无 tools 字段），所以 MCP 工具只能在交互 TUI（Runner 的 chat 就是）或通过 codemode 验证；`--no-approve` 会覆盖已保存的项目信任并跳过 `.pi/mcp.json`。pi 的项目信任存 `~/.pi/agent/trust.json`（值须是 true/false）。
 
@@ -168,7 +193,7 @@ muse 的外链经过跳转器 `https://l.meta.ai/?u=<编码后的地址>&h=…`�
 
 **开机自启**：Startup 目录的 `AgentBridge.vbs`（install.ps1 放的，旁边 `agent-bridge-root.txt` 写着安装目录）登录后隐藏拉起 supervisor（同一个 `agent-bridge.exe`，不带参数），supervisor 再 spawn 自己的 `--hub`。它单实例（占 127.0.0.1:3221），子进程 stdout/stderr 追加到 `logs/hub-<日期>.log`，hub 退出 10s 后重拉（连续快速崩溃退避到 60s），每 30s 探 `GET /api/health`（无需鉴权，只回 uptime），连续 3 次失败就 kill 重拉——对不是它拉起的 hub 也一样管。**改了 Hub 代码后的重启方法：`taskkill /f /t /pid <3220 的 PID>`，等 ~12s**。日志在 `logs/supervisor.log`。
 
-**主动通知**（`src/notify.ts`，config `notify: { enabled, pollMs }`，默认开、20s）：空闲时（站点锁空闲才看，发送/等待回复期间不看，之后静默重取基线，所以 Hub 自己送过的回复不会重复）看每个站点当前打开的对话：签名变化且页面已安静一轮 → 读转录算新消息 → 助手新消息推「💬 新回复」；最后一条带未答选项/审批 → 推「🔔」（和 Hub 等待时同一段文案），并给绑定了该任务的每个 chatKey（`web:<site>:<task>` + router 里的 IM 绑定）在 Hub 里登记待决问题，所以在 IM/控制台里回「同意/拒绝/选项名」会走同一条代点流程（等待的 marker = 最新一条用户消息）；输入框被盖（额度）→ 推「⚠️ 暂时无法发送」。送达：控制台走 SSE（页面可见且正看着该对话就不弹，否则 toast + 浏览器系统通知——表头「🔔 通知」按钮授权）；IM 走该 chatKey 进来时的 channel.send。状态页「主动通知」卡片看每站上次轮询和最后一条通知。只在当前打开的对话上生效：别的线程里代理主动发的消息要等它被打开。
+【Node 版，未移植——Rust hub 不轮询、不推送】**主动通知**（`src/notify.ts`，config `notify: { enabled, pollMs }`，默认开、20s）：空闲时（站点锁空闲才看，发送/等待回复期间不看，之后静默重取基线，所以 Hub 自己送过的回复不会重复）看每个站点当前打开的对话：签名变化且页面已安静一轮 → 读转录算新消息 → 助手新消息推「💬 新回复」；最后一条带未答选项/审批 → 推「🔔」（和 Hub 等待时同一段文案），并给绑定了该任务的每个 chatKey（`web:<site>:<task>` + router 里的 IM 绑定）在 Hub 里登记待决问题，所以在 IM/控制台里回「同意/拒绝/选项名」会走同一条代点流程（等待的 marker = 最新一条用户消息）；输入框被盖（额度）→ 推「⚠️ 暂时无法发送」。送达：控制台走 SSE（页面可见且正看着该对话就不弹，否则 toast + 浏览器系统通知——表头「🔔 通知」按钮授权）；IM 走该 chatKey 进来时的 channel.send。状态页「主动通知」卡片看每站上次轮询和最后一条通知。只在当前打开的对话上生效：别的线程里代理主动发的消息要等它被打开。
 
 **Browse 版本**：2026-12-13 从 0.3.1 升到 0.4.0（`browse update`，3 秒；relay 用 `browse restart` 切换，扩展仍是商店里的 0.3.1，协议 3 兼容）。0.4.0 修的正是我们撞到的坑：「取消的调用和挂起请求会在 relay 里自行清理」（0.3.1 里调用方超时放弃后标签页永久 busy）和「execute 跨标签页调用不再死锁」。0.4.0 把浏览器 id 从 `edge-dell` 改成了 `edge-this-computer`，Hub 不依赖它。注意 `browse restart … | tail` 会挂住：新 relay 继承了 stdout 管道，重启命令的输出别接管道。
 
@@ -176,19 +201,19 @@ muse 的外链经过跳转器 `https://l.meta.ai/?u=<编码后的地址>&h=…`�
 
 自愈：Browse relay 是独立进程（Windows 上通过 `cmd /c start /b` 拉起，否则它会挂在 Hub 进程树里，`taskkill /t` 重启 Hub 时一起被杀），页面卡死会把它自己的 runtime 拖死并退出（relay.log 里是 `relay.runtime.stuck`），之后 Hub 对它的请求报 `fetch failed`。Hub 现在对连接级错误自动 `browse serve` 拉起 relay（可用 `browseCli` 指定可执行文件），relay 恢复后对每个站点标签页做 8 秒探活，无响应就关闭重开；适配器 `ensureReady` 在 reload 也超时（渲染进程挂死）时同样走重开标签页。心跳（`heartbeatMinutes`）也会触发自愈。
 
-附件下载：`GET /api/attachment?site&name&file[&inline=1]`——Hub 让页面点开附件卡片，经 Browse `execute` 沙箱分块搬出并 `files.write` 到 `%LOCALAPPDATA%\Temp`，再由 Hub 以 attachment 流式转发、转发后删临时文件。
+附件下载（Rust 版已实现，🟡 待实机验证；下述机制细节为 Node 版记录，可能与现实现不完全一致）：`GET /api/attachment?site&name&file[&inline=1]`——Hub 让页面点开附件卡片，经 Browse `execute` 沙箱分块搬出并 `files.write` 到 `%LOCALAPPDATA%\Temp`，再由 Hub 以 attachment 流式转发、转发后删临时文件。
 - hark：点 `Open preview for <名>` 取弹窗里的一次性直链 `/api/files/<项目>/artifact?key=…`，页面上下文带 cookie `fetch`。
 - hark 的 **summary 卡片**（`[data-testid=summary-card]`，标题 + markdown 预览）：转录里作为一条助手消息，消息带 `text`（纯文本，IM 渠道用）和 `html`（页面渲染好的 markdown 经 Hub 白名单净化：只留 h1-6/p/ul/ol/li/strong/em/code/pre/blockquote/table/a[href=http(s)] 等，去掉其它属性），控制台用 `.bubble.md` 按文档样式渲染（标题/加粗/代码/表格/引用），超过 300px 高度折叠，展开状态按消息 id 记在页面内存里、重绘不丢；+ 一个 `card` 附件；下载先试页面里的 `GET /api/messages/<id>/pdf`（hark 没生成 PDF 时返回 422），失败则把预览正文存成 `.md` 返回。
 - muse：文件卡片（`[data-testid^=hatch-chat-file-card-]` / 用户上传 `button[aria-label="名, 类型"]`）点开是页内文件编辑器，`More actions → Download` 在页面主世界用 blob 锚点下载（没有可重放的 HTTP 请求；页面直连 Hub 会被 CSP/PNA 拦）。做法：往主世界注入钩子，仅当 `<div id=ab-dl data-state=armed>` 存在时截获这一次锚点下载，把 blob 按 48 KB 分块 base64 写进该隐藏节点的子元素（DOM 跨世界共享），沙箱轮询取回。用户手动点下载不受影响。
 
-附件上传：`POST /api/session/send` 支持 `multipart/form-data`（字段 `ref`=任务 JSON、`text`、若干 `file`）。Hub 把文件落到 `%LOCALAPPDATA%\Tempgent-bridge-upload-<ts>-<rand>\<原名>`（必须是 Browse relay 的文件根目录之内，路径上传无大小限制），适配器用 Browse `upload` 放进页面的 `input[type=file]`，等站点渲染出待发送附件芯片（hark：`Remove <名>` 按钮；muse：`Remove attachment` 按钮）后再发文本；只传文件不写文本时点站点的发送按钮。发送完成后清理暂存目录。
+附件上传（Rust 版已实现，🟡 待实机验证）：`POST /api/session/send` 支持 `multipart/form-data`（字段 `ref`=任务 JSON、`text`、若干 `file`）。Hub 把文件落到 `%LOCALAPPDATA%\Tempgent-bridge-upload-<ts>-<rand>\<原名>`（必须是 Browse relay 的文件根目录之内，路径上传无大小限制），适配器用 Browse `upload` 放进页面的 `input[type=file]`，等站点渲染出待发送附件芯片（hark：`Remove <名>` 按钮；muse：`Remove attachment` 按钮）后再发文本；只传文件不写文本时点站点的发送按钮。发送完成后清理暂存目录。
 
 任务 API：`GET /api/tasks` · `POST /api/session/open|read|older|send {site,name,text}`（read 返回结构化转录；older 让页面滚到顶部触发历史加载后再读）
 
-API：`GET /api/status` · `GET/PUT /api/config` · `POST /api/channels/reload` · `POST /api/simulate {chatKey,text}` · `GET /api/history?chatKey=` · `GET /api/events`（SSE）
+API：`GET /api/status` · `GET/PUT /api/config` · `POST /api/ask {site,task,text,timeoutMs}` · `GET /api/history?chatKey=` · `GET /api/events`（SSE）· `GET /api/health[/browser]` · `POST /api/tabs/close` · `GET /api/version` / `POST /api/update`。`POST /api/channels/reload` 是空操作（渠道未移植）；`POST /api/simulate` 与 `POST /mcp` 未移植，回 501。
 
-配置：复制 `config.yaml.example` 为 `config.yaml`（项目目录或 `~/.config/agent-bridge/config.yaml`，或 `--config <path>`）。
-密钥可用环境变量：`FEISHU_APP_ID / FEISHU_APP_SECRET / DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET`。
+配置：复制 `config.yaml.example` 为 `config.yaml`，放在 hub 根目录（exe / `page/` / `public/` 同级，或用 `AGENT_BRIDGE_ROOT` 指到该目录）；没有 `~/.config` 备用位置，也没有 `--config` 参数。
+环境变量：`AGENT_BRIDGE_WEB_TOKEN`（控制台 token）、`AGENT_BRIDGE_RELEASE_TOKEN`（私有仓库自更新）、`AGENT_BRIDGE_PORT`、`BROWSE_CLI`。飞书/钉钉的 `FEISHU_*` / `DINGTALK_*` 未移植，不会被读。
 
 ## 指令（IM 里发）— 阶段 3 待移植
 飞书 / 钉钉通道（`/tasks` `/use` `/cur` `/status` 等）在 Node 版里已实现并验证，**Rust 版尚未移植**（`config.yaml` 里的 `channels:` 段保留，移植后直接生效）。
@@ -205,12 +230,15 @@ rs/hub/src/
   muse.rs hark.rs  两个站点的 adapter：列表/打开/发送确认/转录/状态/decide/改名归档删除
   hub.rs         每站点互斥锁、审批登记、wait_reply 完成判定、事件总线（SSE）
   session.rs     任务缓存 60 s、open 超越、签名 unchanged 读取、5 s 活动缓存
-  web.rs         18 个 /api/* 路由 + SSE（重放后发 live 标记）
+  web.rs         /api/* 路由 + SSE（重放后发 live 标记）；/mcp 与 /api/simulate 回 501（未移植）
+  federate.rs    多机配对：PIN 握手、pair token、远程站点转发
+  tray.rs        系统托盘图标 + 菜单（打开控制台 / 复制 Dashboard URL / 退出）
 page/            页内 JS（浏览器里执行，hub 只当字符串发送；站点改版改这里，不用重编）
   _shared/       _rich（markdown 消毒）_choices _pick_scroller _text_walk
   muse/ hark/    一个文件一个动作：list_tasks / read_transcript / activity / open_side_chat …
 public/index.html  控制台（单文件）
-scripts/         AgentBridge.vbs（自启；Release 布局下在根目录）
+scripts/         AgentBridge.vbs（自启；Release 布局下在根目录）、check-js.mjs（CI 的 JS 语法检查）
+.github/workflows/  ci.yml（push/PR：JS 检查 + cargo check/test）、release.yml（main/tag：构建+冒烟+打包+发版）
 install.ps1      安装器（见上）
 test/console_smoke.py   Playwright 冒烟（AGENT_BRIDGE_URL / AGENT_BRIDGE_WEB_TOKEN 指向任一 hub）
 ```
@@ -238,7 +266,7 @@ A（你的面板）──── pair token ────▶ B（另一台，可�
 协议：`GET /api/fed/info`、`POST /api/fed/{pair,join,accept,unpair,forget}`、`GET /api/fed/peers`（`rs/hub/src/federate.rs`）。站点键 `:site[@browser]@node`，无浏览器的站点写成 `site@@node` 保证两个 `@`。
 
 ## 已知限制 / 待做
-- **IM 通道未移植**（见上）；`/mcp`、附件下载、主动通知轮询、孤儿标签页提醒也待移植
+- **IM 通道未移植**（飞书 / 钉钉 / Runner / stdin REPL，见上）；`/mcp`、主动通知轮询、孤儿标签页提醒、Firefox 也未移植。完整清单见文首功能状态表
 - 完成判定：文本静默 3 次轮询；长回复中途停顿 >9 s 会提前判定
 - 同站两个任务同时实时显示需要第二个标签页；跨站天然可以
 - Windows 二进制；源码跨平台但 supervisor 的 netstat/taskkill 是 Windows 专用

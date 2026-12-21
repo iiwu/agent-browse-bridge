@@ -63,8 +63,114 @@ fn json_resp(status: StatusCode, v: Value) -> Response<Full<Bytes>> {
     Response::builder().status(status).header("content-type", "application/json; charset=utf-8").body(Full::new(Bytes::from(v.to_string()))).unwrap()
 }
 fn err_resp(status: StatusCode, msg: &str) -> Response<Full<Bytes>> { json_resp(status, json!({ "error": msg })) }
-fn text_resp(status: StatusCode, ctype: &str, body: String) -> Response<Full<Bytes>> {
-    Response::builder().status(status).header("content-type", ctype).body(Full::new(Bytes::from(body))).unwrap()
+/// Binary-safe attachment response (the old from_utf8_lossy path corrupted every non-text file).
+fn binary_resp(mime: &str, file_name: &str, bytes: Vec<u8>) -> Response<Boxed> {
+    let mime = if mime.is_empty() { "application/octet-stream" } else { mime };
+    // RFC 5987 filename* for non-ASCII names, plus a quoted ASCII fallback for older clients.
+    let ascii: String = file_name.chars().map(|c| if c.is_ascii_graphic() && c != '"' { c } else { '_' }).collect();
+    let disp = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", urlencode(file_name));
+    Response::builder().status(StatusCode::OK)
+        .header("content-type", mime)
+        .header("content-disposition", disp)
+        .header("content-length", bytes.len().to_string())
+        .body(Full::new(Bytes::from(bytes))).unwrap().map(|b| b.boxed())
+}
+
+/// Land one uploaded file in a temp path the page upload can read; returns the path.
+fn temp_upload(name: &str, bytes: &[u8]) -> Result<String, String> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    // Unique directory, original basename: the site names the attachment after the uploaded file's basename.
+    let dir = std::env::temp_dir().join(format!("ab-up-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(crate::adapter::safe_file_name(name, ""));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Parse the console's multipart upload: ref=<json {site,name,url}>, text=, file=<binary> (repeated).
+/// Returns the JSON shape the session ops already consume plus the temp paths of the file parts.
+/// Hand-rolled (no multipart crate in the tree); the boundary split is exact, part bodies are binary-safe.
+fn parse_multipart(content_type: &str, body: &[u8]) -> Result<(Value, Vec<String>), String> {
+    let boundary = content_type.split(';').filter_map(|kv| kv.trim().strip_prefix("boundary=")).next()
+        .map(|b| b.trim().trim_matches('"').to_string()).filter(|b| !b.is_empty())
+        .ok_or("multipart: boundary missing")?;
+    let delim = format!("--{boundary}").into_bytes();
+    let mut v = json!({});
+    let mut files = Vec::new();
+    let mut total = 0usize;
+    for part in split_bytes(body, &delim) {
+        let part = match part.strip_prefix(b"\r\n") { Some(p) => p, None => part };
+        if part.is_empty() || part.starts_with(b"--") { continue; }
+        let part = part.strip_suffix(b"\r\n").unwrap_or(part);
+        let Some(split) = find_bytes(part, b"\r\n\r\n") else { continue };
+        let (head, data) = (&part[..split], &part[split + 4..]);
+        let head = String::from_utf8_lossy(head).to_lowercase();
+        let field = |key: &str| -> Option<String> {
+            let at = head.find(&format!("{key}=\""))? + key.len() + 2;
+            let rest = &head[at..];
+            Some(rest[..rest.find('"')?].to_string())
+        };
+        // filename keeps its original case/characters: re-read it from the raw header, not the lowered copy.
+        let raw_head = String::from_utf8_lossy(&part[..split]).into_owned();
+        let filename = raw_head.to_lowercase().find("filename=\"").map(|at| {
+            let rest = &raw_head[at + 10..];
+            rest[..rest.find('"').unwrap_or(rest.len())].to_string()
+        });
+        match field("name").as_deref() {
+            Some("ref") => { if let Ok(r) = serde_json::from_slice::<Value>(data) { v = r; } }
+            Some("text") => { v["text"] = Value::String(String::from_utf8_lossy(data).into_owned()); }
+            Some("file") => {
+                total += data.len();
+                if data.len() > 32 * 1024 * 1024 || total > 64 * 1024 * 1024 { for f in &files { let _ = std::fs::remove_file(f); } return Err("上传文件过大（单文件上限 32 MiB，总量 64 MiB）".into()); }
+                match temp_upload(filename.as_deref().unwrap_or("upload"), data) { Ok(p) => files.push(p), Err(e) => { for f in &files { let _ = std::fs::remove_file(f); } return Err(e); } }
+            }
+            _ => {}
+        }
+    }
+    Ok((v, files))
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() { return None; }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn split_bytes<'a>(hay: &'a [u8], needle: &[u8]) -> Vec<&'a [u8]> {
+    let mut out = Vec::new();
+    let mut rest = hay;
+    while let Some(at) = find_bytes(rest, needle) {
+        out.push(&rest[..at]);
+        rest = &rest[at + needle.len()..];
+    }
+    out.push(rest);
+    out
+}
+
+/// Peer-forwarded uploads: [{name, data(base64)}] -> local temp paths.
+fn decode_files_b64(arr: &[Value]) -> Result<Vec<String>, String> {
+    use base64::Engine;
+    let mut files = Vec::new();
+    let mut total = 0usize;
+    for f in arr {
+        let name = f["name"].as_str().unwrap_or("upload");
+        let data = base64::engine::general_purpose::STANDARD.decode(f["data"].as_str().unwrap_or("")).map_err(|e| format!("filesB64 解码失败: {e}"))?;
+        total += data.len();
+        if data.len() > 32 * 1024 * 1024 || total > 64 * 1024 * 1024 { for x in &files { let _ = std::fs::remove_file(x); } return Err("上传文件过大（单文件上限 32 MiB，总量 64 MiB）".into()); }
+        match temp_upload(name, &data) { Ok(p) => files.push(p), Err(e) => { for x in &files { let _ = std::fs::remove_file(x); } return Err(e); } }
+    }
+    Ok(files)
+}
+
+/// Local temp uploads -> [{name, data(base64)}] for forwarding to a peer hub.
+fn encode_files_b64(paths: &[String]) -> Result<Value, String> {
+    use base64::Engine;
+    let mut out = Vec::new();
+    for p in paths {
+        let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+        let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "upload".into());
+        out.push(json!({ "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }));
+    }
+    Ok(Value::Array(out))
 }
 
 async fn read_body(req: Request<Incoming>) -> Vec<u8> {
@@ -83,12 +189,12 @@ async fn handle(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Response<B
 async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Response<Boxed>, anyhow::Error> {
     fn jresp(s: StatusCode, v: Value) -> Response<Boxed> { json_resp(s, v).map(|b| b.boxed()) }
     fn eresp(s: StatusCode, m: &str) -> Response<Boxed> { err_resp(s, m).map(|b| b.boxed()) }
-    fn tresp(s: StatusCode, c: &str, b: String) -> Response<Boxed> { text_resp(s, c, b).map(|x| x.boxed()) }
-    // (body uses j/e/t so every branch yields the same boxed body type)
+    // (body uses j/e so every branch yields the same boxed body type)
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_string();
     let query = parts.uri.query().unwrap_or("").to_string();
     let method = parts.method.clone();
+    let content_type = parts.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let req = Request::from_parts(parts.clone(), body);
     let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), urldecode(v)))).collect();
 
@@ -236,16 +342,46 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
 
     // ---- session API ----
     if method == Method::POST && path.starts_with("/api/session/") {
-        let body = read_body(req).await;
-        let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        let r: TaskRef = serde_json::from_value(v.clone()).unwrap_or_default();
         let op = path.trim_start_matches("/api/session/").to_string();
+        let body = read_body(req).await;
+        // The console sends attachments as multipart/form-data (ref=<json>, text=, file=<binary>...);
+        // everything else is JSON. Normalise multipart into the JSON shape, landing file parts in temp
+        // files the send path uploads from (owned_files: deleted once the send finishes / after forwarding).
+        let mut owned_files: Vec<String> = Vec::new();
+        let v: Value = if content_type.starts_with("multipart/form-data") {
+            match parse_multipart(&content_type, &body) {
+                Ok((mut v, files)) => { owned_files = files.clone(); v["files"] = json!(files); v }
+                Err(e) => return Ok(eresp(StatusCode::BAD_REQUEST, &e)),
+            }
+        } else {
+            serde_json::from_slice(&body).unwrap_or(Value::Null)
+        };
+        // A peer hub forwards console uploads as filesB64 (its temp paths mean nothing here): decode to
+        // local temp files the same way.
+        let mut v = v;
+        if let Some(arr) = v.get("filesB64").and_then(|f| f.as_array()).cloned() {
+            match decode_files_b64(&arr) {
+                Ok(files) => { owned_files.extend(files.iter().cloned()); let mut all: Vec<String> = v.get("files").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(); all.extend(files); v["files"] = json!(all); }
+                Err(e) => { for f in &owned_files { let _ = std::fs::remove_file(f); } return Ok(eresp(StatusCode::BAD_REQUEST, &e)); }
+            }
+            if let Some(o) = v.as_object_mut() { o.remove("filesB64"); }
+        }
+        let r: TaskRef = serde_json::from_value(v.clone()).unwrap_or_default();
         // create addresses a site, not an existing task, so name may be empty (also on the federated path).
-        if r.site.is_empty() || (r.name.is_empty() && op != "create") { return Ok(eresp(StatusCode::BAD_REQUEST, "site and name are required")); }
-        // Federated site: forward to the peer with the node suffix stripped.
+        if r.site.is_empty() || (r.name.is_empty() && op != "create") { for f in &owned_files { let _ = std::fs::remove_file(f); } return Ok(eresp(StatusCode::BAD_REQUEST, "site and name are required")); }
+        // Federated site: forward to the peer with the node suffix stripped. Uploaded temp files are local
+        // to this hub, so they cross as filesB64 instead of paths.
         if let Some(node) = node_of(&r.site) {
             let mut v2 = v.clone(); v2["site"] = Value::String(crate::federate::unqualify(&r.site).to_string());
-            return Ok(match deps.fed.call(node, "POST", &format!("session/{op}"), Some(v2)).await { Ok(x) => jresp(StatusCode::OK, x), Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()) });
+            if !owned_files.is_empty() {
+                match encode_files_b64(&owned_files) {
+                    Ok(enc) => { v2["filesB64"] = enc; v2["files"] = json!([]); }
+                    Err(e) => { for f in &owned_files { let _ = std::fs::remove_file(f); } return Ok(eresp(StatusCode::BAD_REQUEST, &e)); }
+                }
+            }
+            let out = match deps.fed.call(node, "POST", &format!("session/{op}"), Some(v2)).await { Ok(x) => jresp(StatusCode::OK, x), Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()) };
+            for f in &owned_files { let _ = std::fs::remove_file(f); }
+            return Ok(out);
         }
         let result: anyhow::Result<Value> = match op.as_str() {
             "open" => deps.sessions.open(&r).await.map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
@@ -255,8 +391,8 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
                 let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
                 let files: Vec<String> = v.get("files").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 deps.hub.bus.log("info", format!("web/web:{}:{} -> {}:{}: {}", r.site, r.name, r.site, r.name, text.chars().take(80).collect::<String>()));
-                let d = deps.clone(); let rr = r.clone();
-                tokio::spawn(async move { let _ = d.sessions.send(&rr, &text, files).await; });
+                let d = deps.clone(); let rr = r.clone(); let owned = owned_files.clone();
+                tokio::spawn(async move { let _ = d.sessions.send(&rr, &text, files).await; for f in &owned { let _ = std::fs::remove_file(f); } });
                 Ok(json!({"ok": true}))
             }
             "decide" => {
@@ -265,7 +401,9 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
                 if mid.is_empty() || opt.is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "site, name, messageId, option are required")); }
                 deps.sessions.decide(&r, &mid, &opt).await.map(|_| json!({"ok":true}))
             }
-            "create" => deps.sessions.create(&r.site).await.map(|t| serde_json::to_value(t).unwrap_or(Value::Null)),
+            // name = first message text (hark: empty gets a greeting; muse: empty leaves an empty side chat).
+            "create" => deps.sessions.create(&r.site, &r.name).await.map(|t| serde_json::to_value(t).unwrap_or(Value::Null)),
+            "stop" => deps.sessions.stop(&r).await.map(|_| json!({"ok":true})),
             "rename" | "archive" | "delete" | "unarchive" => {
                 let res = match op.as_str() {
                     "rename" => { let n = v.get("newName").and_then(|m| m.as_str()).unwrap_or("").to_string(); if n.trim().is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "newName is required")); } deps.sessions.rename(&r, n.trim()).await }
@@ -277,6 +415,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             }
             _ => Ok(Value::Null),
         };
+        if op != "send" { for f in &owned_files { let _ = std::fs::remove_file(f); } }
         return Ok(match result { Ok(v) if !v.is_null() => jresp(StatusCode::OK, v), Ok(_) => eresp(StatusCode::NOT_FOUND, "unknown session op"), Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()) });
     }
     if method == Method::POST && path == "/api/ask" {
@@ -293,7 +432,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             let site = r.site.clone(); let name = r.name.clone(); let d = deps.clone();
             let res = match d.fed.call_timeout(node, "POST", "ask", Some(v2), Some(std::time::Duration::from_millis(d.hub.tracker.timeout_ms + 30_000))).await {
                 Ok(x) => { let text = x["text"].as_str().unwrap_or("").to_string(); let to = x["timedOut"].as_bool().unwrap_or(false);
-                    d.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": format!("web:{}:{}", site, name), "text": text, "timedOut": to, "site": site, "task": name })); x }
+                    d.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": format!("web:{}:{}", site, name), "text": text, "timedOut": to, "outcome": x["outcome"], "awaiting": x["awaiting"], "options": x["options"], "messageId": x["messageId"], "site": site, "task": name })); x }
                 Err(e) => json!({ "outcome": "error", "error": e.to_string() }),
             };
             return Ok(jresp(StatusCode::OK, res));
@@ -301,11 +440,20 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         return Ok(match deps.sessions.ask(&r.into(), text, vec![], timeout).await { Ok(v) => jresp(StatusCode::OK, v), Err(e) => eresp(StatusCode::BAD_REQUEST, &e.to_string()) });
     }
     if method == Method::GET && path == "/api/attachment" {
-        let r = TaskRef { site: q.get("site").cloned().unwrap_or_default(), name: q.get("name").cloned().unwrap_or_default(), url: None, full: None };
+        let r = TaskRef { site: q.get("site").cloned().unwrap_or_default(), name: q.get("name").cloned().unwrap_or_default(), url: q.get("url").cloned(), full: None };
         let file = q.get("file").cloned().unwrap_or_default();
         if r.site.is_empty() || r.name.is_empty() || file.is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "site, name, file are required")); }
-        return Ok(match deps.sessions.download(&r.into(), &file).await {
-            Ok(f) => { let bytes = std::fs::read(&f.path).unwrap_or_default(); let _ = std::fs::remove_file(&f.path); tresp(StatusCode::OK, &f.mime, String::from_utf8_lossy(&bytes).into_owned()) }
+        // Federated site: the peer downloads through its page and streams the bytes back verbatim.
+        if let Some(node) = node_of(&r.site) {
+            let local = crate::federate::unqualify(&r.site);
+            let peer_path = format!("attachment?site={}&name={}&file={}", urlencode(local), urlencode(&r.name), urlencode(&file));
+            return Ok(match deps.fed.call_bytes(node, &peer_path).await {
+                Ok((mime, bytes)) => binary_resp(&mime, &file, bytes),
+                Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
+            });
+        }
+        return Ok(match deps.sessions.download(&r, &file).await {
+            Ok(f) => { let bytes = std::fs::read(&f.path).unwrap_or_default(); let _ = std::fs::remove_file(&f.path); binary_resp(&f.mime, &f.file_name, bytes) }
             Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
         });
     }
@@ -431,7 +579,7 @@ async fn status(deps: &WebDeps) -> Value {
     // relay status with page evals and sites with each other.
     let (relay, current, activities) = tokio::join!(deps.browse.status(), deps.sessions.current(), deps.sessions.activities());
     let blocked: Value = activities.iter().map(|(k, v)| (k.clone(), json!(v.blocked.clone().unwrap_or_default()))).collect::<serde_json::Map<String, Value>>().into();
-    let caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"create": c.create, "rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
+    let caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"create": c.create, "stop": c.stop, "rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
     let sites: Vec<Value> = deps.sites.iter().map(|(s, t, b)| json!({"site": s, "tab": t, "browser": b})).collect();
     json!({
         "uptimeSec": deps.started_at.elapsed().as_secs(),

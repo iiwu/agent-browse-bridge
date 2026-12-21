@@ -1,5 +1,5 @@
 //! hark.com adapter — mirrors src/adapters/hark.ts. Page scripts from page/hark/*.js and page/_shared/*.js.
-use crate::adapter::{AdapterContext, clean_text, parse_display_time_d, Base, Caps, SiteAdapter};
+use crate::adapter::{download_via_page, AdapterContext, clean_text, parse_display_time_d, Base, Caps, SiteAdapter};
 use crate::browse::{ref_of, tab_hung, wait_composer};
 use crate::types::*;
 use anyhow::{anyhow, bail, Result};
@@ -391,7 +391,7 @@ impl SiteAdapter for HarkAdapter {
     }
 
     async fn read_transcript(&self) -> Result<Transcript> {
-        let js = self.base().page("read_transcript", &[])?;
+        let js = self.base().page("read_transcript", &[("RICH", (*self.base().page_raw("_shared/_rich")?).clone())])?;
         let raw = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
         let parsed: Value = raw.as_str().map(|s| serde_json::from_str(s).unwrap_or(Value::Null)).unwrap_or(raw);
         let msgs: Vec<RawMsg> = parsed.get("messages").cloned().map(|m| serde_json::from_value(m).unwrap_or_default()).unwrap_or_default();
@@ -434,7 +434,7 @@ impl SiteAdapter for HarkAdapter {
     async fn download_attachment(&self, task: &Task, attachment_name: &str) -> Result<DownloadedFile> {
         self.ensure_ready().await?;
         if !self.shows_task(task).await? { self.open_task(task).await?; }
-        bail!("hark: attachment download is not ported yet")
+        download_via_page(&self.ctx, attachment_name).await
     }
 
     async fn upload_files(&self, task: &Task, paths: &[String]) -> Result<()> {
@@ -504,7 +504,33 @@ impl SiteAdapter for HarkAdapter {
         Ok(vec![direct_links(&clean_text(tail.as_str().unwrap_or("")))])
     }
 
-    fn caps(&self) -> Caps { Caps::default() }
+    fn caps(&self) -> Caps { Caps { create: true, ..Caps::default() } }
+
+    async fn create_task(&self, first_text: &str) -> Result<Task> {
+        // A hark project exists only once its first message is sent: /projects/new is the composer for it,
+        // and sending navigates to /project/<id>. `name` is that first message; empty gets a greeting.
+        self.ensure_ready().await?;
+        self.ctx.browse.navigate(&self.ctx.tab_id, "https://hark.com/projects/new").await?;
+        self.wait_composer("new-project composer").await?;
+        let text = if first_text.trim().is_empty() { "你好" } else { first_text.trim() };
+        // send()'s confirmation watches transcript rows, which the /projects/new -> /project/<id> navigation
+        // can outrun: a send error after the URL already moved is still a created project.
+        if let Err(e) = self.send(text).await {
+            let u = self.base().url().await.unwrap_or_default();
+            if !(u.contains("/project/") && !u.contains("/projects/")) { return Err(e); }
+        }
+        let landed = self.base().wait_for(|| async { let u = self.base().url().await?; Ok(u.contains("/project/") && !u.contains("/projects/")) }, 30_000, true).await?;
+        let url = self.base().url().await?;
+        if !landed { bail!("hark: 发出首条消息后没有跳转到新项目（仍在 {url}）"); }
+        self.wait_composer("composer").await?;
+        let id = url.trim_start_matches("https://hark.com/project/").split(['?', '#', '/']).next().unwrap_or("").to_string();
+        // The project title is generated server-side and may lag the navigation; fall back to the first
+        // message so the console has a usable name until its next task-list refresh.
+        let name = self.current_project_name().await.ok().flatten().filter(|n| !n.is_empty() && *n != id)
+            .unwrap_or_else(|| text.chars().take(40).collect());
+        if !id.is_empty() { self.projects.lock().insert(id.clone(), name.clone()); }
+        Ok(Task { id: name.clone(), name, kind: TaskKind::Project, url: Some(url) })
+    }
 }
 
 /// Page scripts return `JSON.stringify(...)`: the relay hands that back as a string, an object literal comes back

@@ -142,13 +142,35 @@ mod tests {
     fn yaml_keys_are_camel_case_and_reach_the_structs() {
         // Before rename_all, defaultTask / pollMs / quietPolls were silently None and fell back to hard-coded
         // defaults that happened to match; defaultBrowser then made the Edge sites land in Helium.
-        let c = Config::load(&std::path::PathBuf::from("../../config.yaml")).expect("config.yaml");
+        // Constructed from the config.yaml.example shape, NOT the developer's own config.yaml (gitignored,
+        // absent in CI — this test used to fail there and pass only on one machine).
+        let c: Config = serde_yaml::from_str(
+            "relay: http://127.0.0.1:19988\n\
+             group: hark-muse\n\
+             defaultBrowser: edge\n\
+             tabs:\n  hark: hark\n  muse: muse\n\
+             defaultTask:\n  site: hark\n  name: Main chat\n\
+             tracker:\n  pollMs: 1000\n  quietPolls: 2\n  timeoutMs: 600000\n\
+             heartbeatMinutes: 10\n\
+             preventSleep: true\n\
+             heartbeatSeconds: 60\n\
+             web:\n  enabled: true\n  host: 0.0.0.0\n  port: 3220\n",
+        )
+        .expect("example-shaped config parses");
         assert_eq!(c.default_browser.as_deref(), Some("edge"));
-        assert_eq!(c.default_task.as_ref().map(|d| c.default_task.as_ref().unwrap().site.as_str()), Some("hark"));
-        let t = c.tracker(); assert_eq!((t.poll_ms, t.quiet_polls, t.timeout_ms), (1500, 3, 600_000));
-        assert_eq!(c.browser_id_for("muse"), Some(format!("edge-{}", std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase())));
-        assert_eq!(c.browser_id_for("muse@edge-dell").as_deref(), Some("edge-dell"));
-        assert_eq!(c.browser_id_for("muse@helium-this-computer"), Some(format!("helium-{}", std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase())));
+        assert_eq!(c.default_task.as_ref().map(|d| d.site.as_str()), Some("hark"));
+        assert_eq!(c.default_task.as_ref().map(|d| d.name.as_str()), Some("Main chat"));
+        let t = c.tracker(); assert_eq!((t.poll_ms, t.quiet_polls, t.timeout_ms), (1000, 2, 600_000));
+        assert_eq!(c.heartbeat_seconds, Some(60));
+        assert_eq!(c.prevent_sleep, Some(true));
+        assert_eq!(c.web.as_ref().and_then(|w| w.port), Some(3220));
+        assert_eq!(c.sites(), vec!["hark".to_string(), "muse".to_string()]);
+        // browser_id_for appends this machine's name (COMPUTERNAME, else HOSTNAME) to a bare product name.
+        let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default().to_lowercase();
+        assert_eq!(c.browser_id_for("muse"), Some(format!("edge-{host}")));
+        // A full relay id (already ends in -<host>) is left alone; only a bare product gets the host appended.
+        assert_eq!(c.browser_id_for(&format!("muse@edge-{host}")), Some(format!("edge-{host}")));
+        assert_eq!(c.browser_id_for("muse@helium-this-computer"), Some(format!("helium-{host}")));
         assert_eq!(site_slug("muse@helium-this-computer"), "muse-helium-this-computer");
         assert_eq!(site_slug("hark"), "hark");
     }

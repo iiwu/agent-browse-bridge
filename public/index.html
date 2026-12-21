@@ -6,17 +6,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <style>
   :root {
-    --bw:640px; /* bubble max width on desktop; the header select overrides it */
+    --bw:640px; /* chat content max width on desktop; the header select overrides it */
+    --sidew:280px; /* sidebar width; drag the divider, persisted */
     --bg:#171717; --panel:#1e1e1e; --panel2:#262626; --line:#333333; --fg:#ececec; --mut:#a3a3a3;
     --acc:#6ea8fe; --accfg:#0b1220; --ok:#3ecf8e; --warn:#f5b454; --err:#ff6b6b; --input:#1e1e1e; --me:#2f2f2f; --mefg:#ececec; --them:transparent; --logbg:#0b0d11; --sel:#2a2a2a; --colbg:#181819; --comp-bg:rgba(37,48,60,.76); --comp-sh:0 2px 8px rgba(0,0,0,.35), 0 2px 16px rgba(0,0,0,.25); --comp-hover:rgba(255,255,255,.08); --send:#ececec; --sendfg:#171717; --cap:#8f97a7; --sh:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.22); --hover:rgba(255,255,255,.06);
   }
   [data-theme="light"] {
-    --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#737373;
-    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#ececec; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#00040996; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+    --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#666666;
+    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#ececec; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
   }
   @media (prefers-color-scheme: light) { :root:not([data-theme]) {
-    --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#737373;
-    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#ececec; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#00040996; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+    --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#666666;
+    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#ececec; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
   } }
   * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
   ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:var(--line); border-radius:8px; } ::-webkit-scrollbar-track { background:transparent; }
@@ -77,7 +78,7 @@
   .pill.error { color:var(--err); border-color:var(--err); }
   .pill.starting { color:var(--warn); border-color:var(--warn); }
   /* Conversation fills the window below the header; the task list can be folded away. */
-  .debug { display:grid; grid-template-columns:clamp(254px,21vw,304px) minmax(0,1fr); grid-template-rows:minmax(0,1fr); flex:1; min-height:0; }
+  .debug { position:relative; display:grid; grid-template-columns:min(var(--sidew),45vw) minmax(0,1fr); grid-template-rows:minmax(0,1fr); flex:1; min-height:0; }
   @media (min-width:821px) {
     body.hide-list .debug { grid-template-columns:minmax(0,1fr); }
     body.hide-list .col.list { display:none; }
@@ -153,12 +154,11 @@
   .composer textarea { flex:1 1 auto; min-width:0; min-height:24px; max-height:192px; padding:4px 4px 4px 8px; margin:0; border:0; outline:none; resize:none; background:transparent; color:var(--fg); font:15px/24px system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; caret-color:var(--fg); }
   .composer textarea::placeholder { color:var(--mut); opacity:.8; }
   .col .pending { display:none; flex-wrap:wrap; gap:6px; padding:8px 12px 0; }
-  /* Composer and pending-attachment row share the transcript column's width and centring, so their edges line up
-     with the bubbles above (the column is --bw + 248px wide, capped at 100%). */
-  .col .ft { width:100%; max-width:min(calc(var(--bw) + 248px), 100%); margin:0 auto; padding:0 24px 12px; box-sizing:border-box; }
-  .col .pending { width:100%; max-width:min(calc(var(--bw) + 248px), 100%); margin:0 auto; box-sizing:border-box; }
+  /* Composer and pending-attachment row share the transcript column's width and centring (content --bw + 24px padding each side), so their edges line up with the text above. */
+  .col .ft { width:100%; max-width:min(calc(var(--bw) + 48px), 100%); margin:0 auto; padding:0 24px 12px; box-sizing:border-box; }
+  .col .pending { width:100%; max-width:min(calc(var(--bw) + 48px), 100%); margin:0 auto; box-sizing:border-box; }
   .col .pending .chip { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line); background:var(--panel2); border-radius:12px; padding:5px 8px 5px 10px; font-size:12.5px; color:var(--fg); }
-  .col .pending .chip a { color:var(--muted); text-decoration:none; font-size:14px; padding:0 2px; }
+  .col .pending .chip a { color:var(--mut); text-decoration:none; font-size:14px; padding:0 2px; }
   .col .pending .chip a:hover { color:#c00; }
   .col .pending .chip { max-width:100%; overflow-wrap:anywhere; }
   input, select, textarea { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
@@ -290,8 +290,8 @@
   .loadmore { text-align:center; padding:6px; color:var(--mut); font-size:12px; cursor:pointer; }
   .daysep { text-align:center; color:var(--mut); font-size:11px; margin:8px 0 2px; }
   #conv { padding:0 !important; }
-  .txcol { max-width:min(calc(var(--bw) + 248px), 100%); margin:0 auto; padding:16px 24px 20px; display:flex; flex-direction:column; gap:18px; }
-  .txcol .daysep, .txcol .timesep { text-align:center; color:var(--cap); font-size:11.5px; letter-spacing:.02em; padding:10px 0 0; opacity:.85; }
+  .txcol { max-width:min(calc(var(--bw) + 48px), 100%); margin:0 auto; padding:16px 24px 20px; display:flex; flex-direction:column; gap:18px; }
+  .txcol .daysep, .txcol .timesep { text-align:center; color:var(--cap); font-size:11.5px; letter-spacing:.02em; padding:10px 0 0; }
   .row { display:flex; flex-direction:column; gap:6px; }
   .row.me { align-items:flex-end; }
   .row.them { align-items:flex-start; }
@@ -299,7 +299,7 @@
   .row.me .bubble { background:var(--me); color:var(--mefg); }
   .row.them { align-items:stretch; }
   .row.them .bubble { background:transparent; color:var(--fg); max-width:100%; padding:2px 0; border-radius:0; font-size:15px; line-height:1.65; }
-  .bubble .more { display:block; margin-top:6px; font-size:12.5px; color:var(--muted); text-decoration:none; }
+  .bubble .more { display:block; margin-top:6px; font-size:12.5px; color:var(--mut); text-decoration:none; }
   /* Rich text: assistant reads as a document (no bubble); user rich keeps the pill. */
   .row.them .bubble.md { max-width:100%; white-space:normal; }
   .row.me .bubble.md { max-width:min(720px,100%); white-space:normal; }
@@ -322,7 +322,7 @@
   .bubble.md hr { border:0; border-top:1px solid var(--line); margin:8px 0; }
   .bubble.md img { max-width:100%; border-radius:12px; }
   .bubble .more:hover { color:var(--fg); }
-  .row .meta { font-size:11px; color:var(--cap); padding:0 6px; opacity:.8; }
+  .row .meta { font-size:11px; color:var(--cap); padding:0 6px; }
   .row .att { display:inline-flex; align-items:center; gap:6px; max-width:min(100%, var(--bw)); border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:12px; padding:6px 12px; margin:0 6px 0 0; font-size:12.5px; vertical-align:top; }
   .row .att .nm { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .row .att a { flex:0 0 auto; white-space:nowrap; margin-left:2px; }
@@ -344,7 +344,7 @@
   .typing i { width:6px; height:6px; border-radius:50%; background:var(--mut); opacity:.4; animation:ab-typing 1.2s infinite; }
   .typing i:nth-child(2) { animation-delay:.2s; } .typing i:nth-child(3) { animation-delay:.4s; }
   .typing .live { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:320px; }
-  .typing .steps { color:var(--mut); opacity:.75; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .typing .steps { color:var(--mut); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   @keyframes ab-typing { 0%, 80%, 100% { opacity:.3; transform:translateY(0); } 40% { opacity:1; transform:translateY(-3px); } }
   .hidden { display:none !important; }
   body.denied { display:grid; place-items:center; height:auto; min-height:100vh; }
@@ -420,6 +420,71 @@
   .shortcut .busy { color:var(--acc); }
   .shortcut .await { color:var(--warn); }
   .shortcut .idle::before { background:var(--ok); }
+
+  /* ---- UI polish: resizer, message actions, code copy, palette, lightbox, scroll-to-bottom, unread divider ---- */
+  #sideResizer { position:absolute; top:0; bottom:0; left:calc(min(var(--sidew),45vw) - 3px); width:7px; z-index:30; cursor:col-resize; touch-action:none; }
+  #sideResizer::after { content:''; position:absolute; top:0; bottom:0; left:3px; width:1px; background:transparent; transition:background .15s; }
+  #sideResizer:hover::after, #sideResizer:focus-visible::after, body.resizing #sideResizer::after { background:var(--acc); }
+  body.resizing { cursor:col-resize; user-select:none; }
+  body.hide-list #sideResizer { display:none; }
+  .col.tx { position:relative; }
+  .row { position:relative; }
+  .msgacts { position:absolute; top:-12px; right:0; z-index:5; display:flex; gap:2px; padding:2px; border:1px solid var(--line); border-radius:8px; background:var(--panel); box-shadow:var(--sh); opacity:0; pointer-events:none; transition:opacity .12s; }
+  .row:hover .msgacts, .row:focus-within .msgacts { opacity:1; pointer-events:auto; }
+  .msgacts button { border:0; background:transparent; color:var(--mut); font:inherit; font-size:11.5px; padding:3px 8px; border-radius:6px; cursor:pointer; }
+  .msgacts button:hover { background:var(--hover); color:var(--fg); }
+  @media (hover:none) { .msgacts { opacity:.55; pointer-events:auto; } }
+  .bubble.md pre { position:relative; }
+  .codecopy { position:absolute; top:6px; right:6px; border:1px solid var(--line); background:var(--panel); color:var(--mut); font:inherit; font-size:11.5px; padding:2px 9px; border-radius:6px; cursor:pointer; opacity:0; transition:opacity .12s; }
+  .bubble.md pre:hover .codecopy, .codecopy:focus-visible { opacity:1; }
+  @media (hover:none) { .codecopy { opacity:.7; } }
+  .bubble.md img, .row .att img { cursor:zoom-in; }
+  .unreadsep { display:flex; align-items:center; gap:10px; color:var(--acc); font-size:11.5px; font-weight:600; padding:6px 0 0; }
+  .unreadsep::before, .unreadsep::after { content:''; flex:1; border-top:1px solid color-mix(in srgb,var(--acc) 45%,var(--line)); }
+  #toBottom { position:absolute; right:18px; bottom:96px; z-index:20; display:none; align-items:center; gap:6px; border:1px solid var(--line); background:var(--panel); color:var(--fg); font:inherit; font-size:12px; padding:6px 12px; border-radius:999px; box-shadow:var(--sh); cursor:pointer; }
+  #toBottom.show { display:inline-flex; }
+  #toBottom .nb { color:var(--acc); font-weight:600; }
+  .agentbar #stopBtn { flex:none; border:1px solid var(--line); background:var(--panel2); color:var(--fg); font:inherit; font-size:11.5px; padding:2px 10px; border-radius:999px; cursor:pointer; }
+  .agentbar #stopBtn:hover:not(:disabled) { border-color:var(--err); color:var(--err); }
+  .agentbar #stopBtn:disabled { opacity:.55; cursor:wait; }
+  .composer.sending { border-color:var(--acc); }
+  .composer .cbtn.send:disabled { opacity:.75; cursor:wait; }
+  .composer .cbtn.send .spin { width:15px; height:15px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ab-spin .8s linear infinite; }
+  .row .att .dl { flex:0 0 auto; border:1px solid var(--line); background:var(--panel); color:var(--fg); font:inherit; font-size:11.5px; padding:2px 9px; border-radius:999px; cursor:pointer; white-space:nowrap; }
+  .row .att .dl:hover:not(:disabled) { border-color:var(--acc); color:var(--acc); }
+  .row .att .dl:disabled { opacity:.55; cursor:wait; }
+  .palette-back { align-items:flex-start; padding-top:12vh; }
+  .palette { width:min(560px,94vw); padding:0; overflow:hidden; }
+  .palette input { width:100%; box-sizing:border-box; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; color:var(--fg); font:inherit; font-size:15px; padding:14px 16px; margin:0; outline:none; }
+  .palette .plist { max-height:50vh; overflow:auto; padding:6px; }
+  .palette .pitem { display:flex; align-items:center; gap:8px; width:100%; box-sizing:border-box; text-align:left; border:0; background:transparent; color:var(--fg); font:inherit; font-size:13.5px; padding:8px 10px; border-radius:8px; cursor:pointer; }
+  .palette .pitem .pn { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .palette .pitem .ps { flex:none; font-size:11.5px; color:var(--mut); }
+  .palette .pitem.sel { background:var(--sel); box-shadow:inset 2px 0 0 var(--acc); }
+  .palette .pempty { padding:18px; text-align:center; color:var(--mut); font-size:13px; }
+  .palette .phint { padding:7px 14px; border-top:1px solid var(--line); font-size:11.5px; color:var(--mut); }
+  .lightbox { position:fixed; inset:0; z-index:90; background:rgba(0,0,0,.82); display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; cursor:zoom-out; }
+  .lightbox img { max-width:100%; max-height:100%; border-radius:8px; box-shadow:0 8px 40px rgba(0,0,0,.5); }
+  .lightbox .lbx { position:absolute; top:14px; right:14px; width:36px; height:36px; border:0; border-radius:50%; background:rgba(255,255,255,.14); color:#fff; font-size:18px; cursor:pointer; }
+  .dlg textarea { width:100%; box-sizing:border-box; font:inherit; font-size:13.5px; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); margin-bottom:14px; min-height:76px; max-height:200px; resize:vertical; }
+  .listhead.nodes { overflow-x:auto; scrollbar-width:none; }
+  .listhead.nodes::-webkit-scrollbar { display:none; }
+  .ntab { flex:none; }
+  .chattabs { scroll-snap-type:x proximity; -webkit-overflow-scrolling:touch; }
+  .ctab { flex:0 0 auto; scroll-snap-align:start; }
+  @media (max-width:820px) {
+    #sideResizer { display:none; }
+    .ctab { max-width:72vw; }
+    .agentbar { padding:5px 10px; }
+    .agentbar .ameta { display:none; }
+    .bubble { max-width:92%; }
+    #toBottom { right:12px; bottom:88px; }
+    .msgacts { top:-10px; }
+    header .tools #ver { display:none; }
+    .overview { padding:16px 14px; }
+    .dlg { width:min(420px,94vw); }
+    .palette-back { padding-top:6vh; }
+  }
 </style>
 </head>
 <body>
@@ -483,6 +548,7 @@
 
   <section class="tab active" id="tab-debug">
     <div class="debug">
+      <div id="sideResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整会话列表宽度（双击恢复默认）" tabindex="0" title="拖拽调整宽度，双击恢复默认"></div>
       <div class="col list">
         <div class="listhead nodes" id="nodeTabs" role="tablist" aria-label="节点"><button class="icon" id="refreshTasks" title="刷新全部会话" aria-label="刷新会话"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.8 7M20 4v6h-6"/></svg></button></div>
         <label class="listsearch"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="taskSearch" type="search" placeholder="搜索会话或站点" autocomplete="off" aria-label="搜索会话或站点"></label>
@@ -499,9 +565,9 @@
           <span class="hint" id="taskUrl"></span>
           <span class="hint" id="taskIm"></span>
           <button class="icon" id="collapseToggle" type="button" aria-label="启用长消息折叠" aria-pressed="false" title="长消息折叠：关闭（默认展开）"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h12M4 13h9M4 17h7M16 14l4 3-4 3"/></svg></button>
-          <select id="bwSel" aria-label="气泡宽度" class="icon" title="气泡最大宽度（仅桌面）"><option value="520">520 px</option><option value="640">640 px</option><option value="760">760 px</option><option value="960">960 px</option></select>
+          <select id="bwSel" aria-label="内容宽度" class="icon" title="对话内容最大宽度（仅桌面）"><option value="520">520 px</option><option value="640">640 px</option><option value="760">760 px</option><option value="960">960 px</option></select>
         </div>
-        <div class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><span class="ameta"></span></div>
+        <div class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><span class="ameta"></span><button id="stopBtn" type="button" hidden title="停止当前回复">■ 停止</button></div>
         <div class="overview">
           <div class="launch">
             <svg class="bridge" viewBox="0 0 260 82" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
@@ -514,6 +580,7 @@
           </div>
         </div>
         <div class="body" id="conv"></div>
+        <button id="toBottom" type="button" title="回到底部">↓ 回到底部<span class="nb" hidden></span></button>
         <div class="pending" id="pending"></div>
         <div class="ft">
           <div class="composer">
@@ -561,23 +628,56 @@
 
   // ---- theme ----
   const themeBtn = $('#themeBtn');
-  const applyTheme = (t) => {
-    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
-    const light = t ? t === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
-    themeBtn.innerHTML = light ? '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a7.5 7.5 0 0 0 10 10Z"/></svg>' : '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>';
-    themeBtn.title = light ? '切换至深色' : '切换至浅色';
+  // Three modes cycled by the header button: 跟随系统 -> 浅色 -> 深色. System = no data-theme (the
+  // prefers-color-scheme block in CSS decides, live); the choice is persisted, 'system' explicitly.
+  const THEME_ICON = {
+    system: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+    light: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>',
+    dark: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a7.5 7.5 0 0 0 10 10Z"/></svg>',
   };
-  let theme = localStorage.getItem(LS.theme) || '';
-  applyTheme(theme);
-  themeBtn.onclick = () => { const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); theme = cur === 'light' ? 'dark' : 'light'; localStorage.setItem(LS.theme, theme); applyTheme(theme); };
-  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (!localStorage.getItem(LS.theme)) applyTheme(''); });
+  const THEME_LABEL = { system: '跟随系统', light: '浅色', dark: '深色' };
+  let theme = localStorage.getItem(LS.theme);
+  if (!['system', 'light', 'dark'].includes(theme)) theme = 'system';
+  const applyTheme = () => {
+    if (theme === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+    themeBtn.innerHTML = THEME_ICON[theme];
+    const next = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
+    themeBtn.title = '主题：' + THEME_LABEL[theme] + '（点击切换至' + THEME_LABEL[next] + '）';
+    themeBtn.setAttribute('aria-label', themeBtn.title);
+  };
+  applyTheme();
+  themeBtn.onclick = () => { theme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system'; localStorage.setItem(LS.theme, theme); applyTheme(); };
+  // In system mode the CSS media query tracks the OS by itself; nothing to repaint (icon shows the mode).
 
   // ---- bubble width (desktop only; phones keep a share of the screen) ----
   { const sel = $('#bwSel'); const sizes = [520, 640, 760, 960];
     const applyBw = (v) => { document.documentElement.style.setProperty('--bw', v + 'px'); sel.value = String(v); };
     sel.onchange = () => { const v = Number(sel.value); if (!sizes.includes(v)) return; localStorage.setItem('agent_bridge_bubble', String(v)); applyBw(v); };
     const saved = Number(localStorage.getItem('agent_bridge_bubble'));
-    applyBw(sizes.includes(saved) ? saved : 640); }
+    applyBw(sizes.includes(saved) ? saved : 760); }
+
+  // ---- sidebar width: drag the divider (or ←/→ when focused), double-click resets; persisted ----
+  { const SIDE_KEY = 'agent_bridge_sidew', SIDE_DEF = 280;
+    const clampSide = (v) => Math.round(Math.min(Math.max(v, 220), Math.min(460, innerWidth * 0.45)));
+    const applySide = (v, save) => { const w = clampSide(v); document.documentElement.style.setProperty('--sidew', w + 'px'); if (save) localStorage.setItem(SIDE_KEY, String(w)); return w; };
+    const savedSide = Number(localStorage.getItem(SIDE_KEY));
+    if (savedSide) applySide(savedSide, false);
+    const rz = $('#sideResizer');
+    rz.addEventListener('pointerdown', (ev) => {
+      if (innerWidth <= 820) return;
+      ev.preventDefault(); rz.setPointerCapture(ev.pointerId); document.body.classList.add('resizing');
+      const move = (e) => applySide(e.clientX - $('.debug').getBoundingClientRect().left, false);
+      const up = (e) => { rz.removeEventListener('pointermove', move); rz.removeEventListener('pointerup', up); rz.removeEventListener('pointercancel', up); document.body.classList.remove('resizing'); applySide(e.clientX - $('.debug').getBoundingClientRect().left, true); };
+      rz.addEventListener('pointermove', move); rz.addEventListener('pointerup', up); rz.addEventListener('pointercancel', up);
+    });
+    rz.addEventListener('dblclick', () => applySide(SIDE_DEF, true));
+    rz.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+      ev.preventDefault();
+      const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidew')) || SIDE_DEF;
+      applySide(cur + (ev.key === 'ArrowRight' ? 16 : -16), true);
+    }); }
 
   const api = async (method, path, body) => {
     const r = await fetch(path, { method, headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -704,13 +804,20 @@
   // How long the selected site has been in its current state (local clock, reset on change).
   let agentSince = { key: '', at: Date.now() };
   const fmtDur = (ms) => { const s = Math.floor(ms / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's' : Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'; };
+  // Stop button (agent bar): only while the selected site is busy and advertises caps.stop.
+  function paintStop(site, kind) {
+    const b = $('#stopBtn'); if (!b) return;
+    const show = !!site && kind === 'busy' && !!((status?.caps || {})[site] || {}).stop;
+    if (b.hidden === !show) return;
+    b.hidden = !show; if (show) { b.disabled = false; b.textContent = '■ 停止'; }
+  }
   function renderAgentBar() {
     const bar = $('#agentBar'); if (!bar) return;
     const dot = bar.querySelector('.adot'), st = bar.querySelector('.astate'), dur = bar.querySelector('.adur'), meta = bar.querySelector('.ameta');
     const relayTxt = !status ? 'relay …' : status.relay?.connected ? 'relay 已连接' : 'relay 未连接';
     if (!selected) {
       dot.className = 'adot ' + (status?.relay?.connected ? 'idle' : 'offline');
-      setText(st, '未选择会话'); setText(dur, ''); setText(meta, relayTxt);
+      setText(st, '未选择会话'); setText(dur, ''); setText(meta, relayTxt); paintStop(null, '');
       agentSince = { key: '', at: Date.now() };
       return;
     }
@@ -725,9 +832,22 @@
     const ping = status?.lastPing?.[site];
     const pingTxt = ping ? '心跳 ' + ago(Math.max(0, Date.now() / 1000 - ping)) + '前' : '心跳 —';
     const cur = status?.current?.[site]?.name || selected.name;
+    paintStop(site, a.kind);
     setText(meta, [relayTxt, pingTxt, cur].filter(Boolean).join(' · '));
     meta.title = meta.textContent;
   }
+
+  $('#stopBtn').onclick = async () => {
+    if (!selected) return;
+    const b = $('#stopBtn'), t = selected;
+    b.disabled = true; b.textContent = '停止中…';
+    try {
+      await api('POST', '/api/session/stop', { site: t.site, name: t.name, url: t.url || tx.url || '' });
+      toast('已发送停止');
+      awaiting.delete(chatKeyOf(t));
+      loadStatus(); readTx();
+    } catch (e) { toast('停止失败：' + e.message, 'error'); b.disabled = false; b.textContent = '■ 停止'; }
+  };
 
   // ---- pinned chat tabs (view tabs) ----
   // One live page per site, so tabs are views: the active tab is `selected` and drives the page via
@@ -770,13 +890,7 @@
       const cx = document.createElement('button'); cx.className = 'cx'; cx.textContent = '×'; cx.title = '关闭 tab（取消钉选）'; cx.setAttribute('aria-label', '关闭 tab ' + t.name);
       cx.onclick = (ev) => { ev.stopPropagation(); closeTab(t); };
       el.appendChild(cx);
-      el.onclick = () => {
-        if (active) return;
-        // Cross-node tab: point the left column at that node too, without setNodeSel's restore dance.
-        const node = nodeOf(t.site) || 'local';
-        if (node !== nodeSel) { nodeSel = node; localStorage.setItem('agent_bridge_node', node); }
-        void selectTask({ site: t.site, name: t.name, url: t.url });
-      };
+      el.onclick = () => { if (!active) openPinned(t); };
       return el;
     }));
   }
@@ -966,11 +1080,26 @@
   }
   const baseName = (n) => n.replace(/ #\d+$/, '');
   async function createTask(site) {
+    // hark has no empty new chat: the first message is the create payload (name = first message).
+    if (familyOf(site) === 'hark') {
+      dialog((d, close) => {
+        d.innerHTML = '<h3>新建 hark 会话</h3><p>hark 需要用首条消息开启新会话，输入后直接发送。</p><textarea placeholder="首条消息…" aria-label="首条消息"></textarea><div class="row"><button class="cancel">取消</button><button class="primary">发送并新建</button></div>';
+        const ta = d.querySelector('textarea'); ta.focus();
+        const go = () => { const v = ta.value.trim(); if (!v) { ta.focus(); return; } close(); void doCreate(site, v); };
+        d.querySelector('.primary').onclick = go; d.querySelector('.cancel').onclick = close;
+        ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } if (e.key === 'Escape') close(); };
+      });
+      return;
+    }
+    void doCreate(site, '');
+  }
+  async function doCreate(site, name) {
     try {
-      const t = await api('POST', '/api/session/create', { site, name: '' });
+      const t = await api('POST', '/api/session/create', { site, name });
       toast('✅ 已新建会话');
       await loadTasks(true);
       if (t && t.name) selectTask({ site, name: t.name, url: t.url });
+      else if (name) { /* hark may not echo the created task; the refreshed list shows it */ }
     } catch (e) { toast('新建失败：' + e.message, 'error'); }
   }
   async function manage(t, action, extra) {
@@ -1017,6 +1146,19 @@
   const convEl = $('#conv');
   const txKey = (t) => `agent_bridge_tx10_${t.site}_${t.name}`; // v10: messages carry kind/title (document cards); v9 caches lack them and would render cards as plain documents until refreshed. v9: 64-bit id hashes (v8 was 32-bit), older caches never overlap -> the merge would double every message
   let tx = { messages: [], hasMoreOlder: true, showing: true, loading: false, stick: true };
+  // Last message id seen per chat (persisted): returning to a chat draws an unread divider after it.
+  const seenMap = (() => { try { const v = JSON.parse(localStorage.getItem('agent_bridge_seen') || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } })();
+  function markSeen() {
+    if (!selected || !tx.messages.length) return;
+    seenMap[chatKeyOf(selected)] = tx.messages[tx.messages.length - 1].id;
+    const ks = Object.keys(seenMap); if (ks.length > 200) for (const k of ks.slice(0, ks.length - 200)) delete seenMap[k];
+    try { localStorage.setItem('agent_bridge_seen', JSON.stringify(seenMap)); } catch {}
+  }
+  // Incremental rendering: unchanged messages keep their DOM node across re-renders (keyed by chat+id,
+  // invalidated by a per-message signature). Full rebuilds re-parsed every message's HTML and dropped
+  // text selection / image state; append-only rendering is unsafe here because mergeTx can replace a
+  // middle slice, so node reuse is the low-risk increment. Pruned to the visible chat each render.
+  let msgDomCache = new Map();
   // Sends awaiting a reply: task key -> { text, at, steps, baseId, baseCount, idleSince }. Drives transcript
   // polling and the typing indicator. baseId/baseCount snapshot the transcript at send time: the old code found
   // our send by exact text match only, so a page-rewritten text (attachment/quote/stamp) never matched and
@@ -1044,7 +1186,7 @@
     // Same messages, same flags => keep the DOM (and the user's selection); only the live typing label may move.
     const aw = tx.showing ? awaiting.get(chatKeyOf(t)) : null;
     const typing = showTyping(aw);
-    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', typing, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval, m.kind, m.title])]);
+    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', tx.unreadAfter || '', typing, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval, m.kind, m.title])]);
     if (tx.__key === key) {
       const lv = convEl.querySelector('.typing .live');
       if (lv) lv.textContent = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
@@ -1052,6 +1194,10 @@
       return;
     }
     tx.__key = key;
+    { const lastId = tx.messages[tx.messages.length - 1]?.id || '';
+      if (tx.__lastId && lastId && lastId !== tx.__lastId && !tx.stick) tx.below = (tx.below || 0) + 1;
+      if (tx.stick) tx.below = 0;
+      tx.__lastId = lastId; }
     tx.prevH = convEl.scrollHeight; tx.prevTop = convEl.scrollTop;
     convEl.innerHTML = '';
     const col = document.createElement('div'); col.className = 'txcol';
@@ -1061,7 +1207,10 @@
     }
     if (tx.hasMoreOlder) { const lm = document.createElement('div'); lm.className = 'loadmore'; lm.textContent = tx.loading ? '加载更早的消息…' : '↑ 加载更早的消息'; lm.onclick = () => loadOlder(); col.appendChild(lm); }
     let lastDate = null, lastTime = null;
-    for (const m of tx.messages) {
+    const usedDom = new Map();
+    const unreadIdx = tx.unreadAfter ? tx.messages.findIndex((x) => x.id === tx.unreadAfter) : -1;
+    let msgIdx = -1;
+    for (const m of tx.messages) { msgIdx++;
       // One header line per time group with date and time together ("Dec 11, 9:32 PM"): dates are resolved by the hub, so
       // a conversation picked up days later still reads in order.
       if ((m.time && m.time !== lastTime) || (m.date && m.date !== lastDate)) {
@@ -1071,8 +1220,16 @@
         col.appendChild(d);
       }
       lastTime = m.time || lastTime;
-      col.appendChild(renderMsg(m));
+      if (unreadIdx >= 0 && msgIdx === unreadIdx + 1) {
+        const u = document.createElement('div'); u.className = 'unreadsep'; u.textContent = '以下为新消息'; col.appendChild(u);
+      }
+      { const ck = t.site + '\n' + t.name + '\n' + m.id;
+        const sig = JSON.stringify([collapseEnabled, m.role, m.html, m.text, m.attachments, m.approval, m.kind, m.title, m.approval ? decided.has(m.approval.messageId) : false]);
+        const hit = msgDomCache.get(ck);
+        const el = hit && hit.sig === sig ? hit.el : renderMsg(m);
+        usedDom.set(ck, { sig, el }); col.appendChild(el); }
     }
+    msgDomCache = usedDom;
     if (!tx.messages.length && tx.showing) col.appendChild(Object.assign(document.createElement('div'), { className: 'hint', style: 'padding:12px;text-align:center', textContent: '（暂无消息）' }));
     if (tx.showing && tx.activity && tx.activity.blocked) { const bb = document.createElement('div'); bb.className = 'banner error'; bb.innerHTML = '<span>无法发送：' + esc(tx.activity.blocked) + '</span>'; col.appendChild(bb); }
     outText.placeholder = tx.activity && tx.activity.blocked ? '暂时无法发送' : '输入消息…';
@@ -1085,6 +1242,7 @@
         col.appendChild(tp);
       } }
     convEl.appendChild(col);
+    paintToBottom();
     // Rich bodies shorter than the clamp need no toggle.
     for (const body of col.querySelectorAll('.md-body.clamp')) if (body.scrollHeight <= 300) { body.classList.remove('clamp'); const more = body.parentElement.querySelector('.more'); if (more) more.hidden = true; }
     // Scroll policy: a freshly opened chat shows the newest message; otherwise keep the user's reading position
@@ -1096,7 +1254,7 @@
       if (tx.stick) convEl.scrollTop = convEl.scrollHeight;
       else if (prevH > 0) convEl.scrollTop = prevTop + (convEl.scrollHeight - prevH);
     };
-    apply();
+    apply(); paintToBottom();
     setTimeout(apply, 150);
     setTimeout(apply, 800);
   }
@@ -1134,8 +1292,48 @@
     } else if ((m.text && m.text.trim()) || !m.attachments?.length) { const b = document.createElement('div'); b.className = 'bubble'; b.textContent = m.text || ''; d.appendChild(b); if (collapseEnabled && m.text && m.text.length > 900) collapse(b, m.text, m.id); }
     if (m.approval && m.approval.options?.length) { d.appendChild(renderApproval(m)); }
     if (m.attachments?.length) { const box = document.createElement('div'); box.className = 'atts'; box.style.display = 'flex'; box.style.flexWrap = 'wrap'; box.style.justifyContent = m.role === 'user' ? 'flex-end' : 'flex-start'; for (const a of m.attachments) box.appendChild(renderAttachment(a)); if (m.role === 'user') d.insertBefore(box, d.firstChild); else d.appendChild(box); }
+    if ((m.text || '').trim()) {
+      const acts = document.createElement('div'); acts.className = 'msgacts';
+      const cp = document.createElement('button'); cp.type = 'button'; cp.textContent = '复制'; cp.title = '复制这条消息';
+      cp.onclick = async () => { const ok = await copyText(m.text); cp.textContent = ok ? '已复制' : '复制失败'; setTimeout(() => { cp.textContent = '复制'; }, 1400); };
+      const qt = document.createElement('button'); qt.type = 'button'; qt.textContent = '引用'; qt.title = '引用回复（填入输入框）';
+      qt.onclick = () => {
+        const src = m.text.length > 800 ? m.text.slice(0, 800) + '…' : m.text;
+        const quoted = src.split('\n').map((l) => '> ' + l).join('\n');
+        outText.value = (outText.value.trim() ? outText.value.replace(/\s+$/, '') + '\n\n' : '') + quoted + '\n\n';
+        updateComposer(); outText.focus(); outText.setSelectionRange(outText.value.length, outText.value.length);
+        document.body.classList.add('show-tx');
+      };
+      acts.append(cp, qt); d.appendChild(acts);
+    }
+    enhanceRich(d);
     return d;
   }
+  // Code blocks get a copy button; rich images open in a lightbox. Runs once per fresh message node
+  // (reused nodes already carry both).
+  function enhanceRich(root) {
+    for (const pre of root.querySelectorAll('.bubble.md pre')) {
+      if (pre.querySelector('.codecopy')) continue;
+      const code = pre.querySelector('code')?.innerText ?? pre.innerText;
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'codecopy'; b.textContent = '复制';
+      b.onclick = async () => { const ok = await copyText(code.replace(/\n$/, '')); b.textContent = ok ? '已复制' : '复制失败'; setTimeout(() => { b.textContent = '复制'; }, 1400); };
+      pre.appendChild(b);
+    }
+    for (const img of root.querySelectorAll('.bubble.md img')) {
+      img.title = img.title || '点击放大';
+      img.onclick = (ev) => { ev.preventDefault(); openLightbox(img.currentSrc || img.src, img.alt || ''); };
+    }
+  }
+  function openLightbox(src, alt, fallback) {
+    closeLightbox();
+    const back = document.createElement('div'); back.className = 'lightbox'; back.id = 'lightbox'; back.setAttribute('role', 'dialog'); back.setAttribute('aria-label', '图片预览');
+    const img = document.createElement('img'); img.src = src; img.alt = alt || '';
+    if (fallback && fallback !== src) img.onerror = () => { img.onerror = null; img.src = fallback; };
+    const x = document.createElement('button'); x.className = 'lbx'; x.textContent = '×'; x.setAttribute('aria-label', '关闭预览');
+    back.append(img, x); document.body.appendChild(back);
+    back.onclick = () => closeLightbox();
+  }
+  function closeLightbox() { document.getElementById('lightbox')?.remove(); }
   // Long messages (summaries, pasted reports) show their first lines with an expand toggle. The transcript is
   // re-rendered on every poll/SSE update, so the expanded state lives outside the DOM (keyed by message id).
   const LONG_HEAD = 600;
@@ -1193,7 +1391,7 @@
     const s = document.createElement('span'); s.className = 'att';
     const icon = a.kind === 'image' ? '🖼 ' : '📄 ';
     const label = a.kind === 'image' && a.href ? '' : a.name;
-    if (a.kind === 'image' && (a.thumb || a.href)) { const img = document.createElement('img'); img.src = a.thumb || a.href; img.loading = 'lazy'; img.style.maxHeight = '160px'; img.style.borderRadius = '10px'; img.alt = a.name; s.appendChild(img); }
+    if (a.kind === 'image' && (a.thumb || a.href)) { const img = document.createElement('img'); img.src = a.thumb || a.href; img.loading = 'lazy'; img.style.maxHeight = '160px'; img.style.borderRadius = '10px'; img.alt = a.name; img.title = '点击放大'; img.onclick = () => openLightbox(a.href || a.thumb, a.name, a.thumb); s.appendChild(img); }
     else if (a.kind === 'link' && a.href) {
       const mark = document.createElement('span'); mark.className = 'nm'; mark.textContent = '🔗'; mark.setAttribute('aria-hidden', 'true');
       const l = document.createElement('a'); l.className = 'url-link'; l.href = a.href; l.target = '_blank'; l.rel = 'noopener noreferrer'; l.textContent = a.href; l.title = a.href;
@@ -1201,22 +1399,28 @@
     } else { const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = icon + label; nm.title = a.name; s.appendChild(nm); }
     if (a.kind !== 'link' && selected) {
       const q = '?site=' + encodeURIComponent(selected.site) + '&name=' + encodeURIComponent(selected.name) + '&file=' + encodeURIComponent(a.name);
-      const dl = document.createElement('a'); dl.href = '#'; dl.textContent = '下载'; dl.title = '通过浏览器会话下载后由 Hub 转发'; dl.onclick = (ev) => { ev.preventDefault(); fetchAttachment(q, a.name, false); }; s.appendChild(dl);
-      if (/\.(pdf|png|jpe?g|gif|webp|svg|txt|md|csv)$/i.test(a.name)) { const pv = document.createElement('a'); pv.href = '#'; pv.textContent = '预览'; pv.onclick = (ev) => { ev.preventDefault(); fetchAttachment(q, a.name, true); }; s.appendChild(document.createTextNode(' ')); s.appendChild(pv); }
+      const dl = document.createElement('button'); dl.type = 'button'; dl.className = 'dl'; dl.textContent = '↓ 下载'; dl.title = '通过浏览器会话下载后由 Hub 转发'; dl.onclick = () => fetchAttachment(q, a.name, false, dl); s.appendChild(dl);
+      if (/\.(pdf|png|jpe?g|gif|webp|svg|txt|md|csv)$/i.test(a.name)) { const pv = document.createElement('button'); pv.type = 'button'; pv.className = 'dl'; pv.textContent = '预览'; pv.onclick = () => fetchAttachment(q, a.name, true, pv); s.appendChild(pv); }
     }
     return s;
   }
   // The API needs the bearer token, so a plain <a href> cannot be used: fetch with the header, then hand the
   // blob to the browser as a download (or open it for preview).
-  async function fetchAttachment(q, fileName, inline) {
+  async function fetchAttachment(q, fileName, inline, btn) {
+    if (btn) { if (btn.disabled) return; btn.disabled = true; }
     toast(inline ? '正在获取…' : '正在下载…');
     try {
       const r = await fetch('/api/attachment' + q, { headers: { authorization: 'Bearer ' + TOKEN } });
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || ('HTTP ' + r.status)); }
       const blob = await r.blob(); const url = URL.createObjectURL(blob);
-      if (inline) window.open(url, '_blank'); else { const a = document.createElement('a'); a.href = url; a.download = fileName; document.body.appendChild(a); a.click(); a.remove(); }
+      // Prefer the server's filename when it sends one (Content-Disposition), else the chip's name.
+      const cd = r.headers.get('content-disposition') || '';
+      const cdName = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] || /filename="?([^";]+)"?/i.exec(cd)?.[1];
+      const saveName = cdName ? decodeURIComponent(cdName) : fileName;
+      if (inline) window.open(url, '_blank'); else { const a = document.createElement('a'); a.href = url; a.download = saveName; document.body.appendChild(a); a.click(); a.remove(); }
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (e) { toast('获取失败：' + e.message); }
+    } catch (e) { toast('获取失败：' + e.message, 'error'); }
+    finally { if (btn) btn.disabled = false; }
   }
   function mergeTx(messages) {
     // Shape guard: a reply or a localStorage cache that is not an array must never reach the filters below.
@@ -1246,6 +1450,7 @@
     const seen = new Set(); tx.messages = tx.messages.filter((m) => (seen.has(m.id) || seen.has(fkey(m)) ? false : (seen.add(m.id), seen.add(fkey(m)), true))).slice(-400);
   }
   function showOverview() {
+    markSeen();
     selected = null;
     localStorage.removeItem(lastChatKey(nodeSel));
     document.body.classList.remove('show-tx');
@@ -1259,9 +1464,10 @@
   $('#goHome').onclick = showOverview;
   async function selectTask(t) {
     restoreTask = null;
+    if (selected && (selected.site !== t.site || selected.name !== t.name)) markSeen();
     $('.col.tx').classList.remove('home');
     selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); tabUnread.delete(tabKeyOf(t)); { const pt = pinnedTabs.find((x) => tabKeyOf(x) === tabKeyOf(t)); if (pt && t.url && pt.url !== t.url) { pt.url = t.url; saveTabs(); } } renderAgentBar(); renderChatTabs(); renderTasks();
-    const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true };
+    const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true, unreadAfter: seenMap[chatKeyOf(t)] || '', below: 0 };
     renderTx();
     const me = selected, myTx = tx;
     // Selecting a task drives the site's tab to it (navigates the existing tab, never opens a new one).
@@ -1342,9 +1548,23 @@
     ta.remove(); return ok;
   };
   const toast = (m, kind) => { const d = document.createElement('div'); d.className = 'banner' + (kind === 'error' ? ' error' : ''); d.textContent = m; $('#notices').prepend(d); setTimeout(() => d.remove(), kind === 'error' ? 12000 : 6000); };
+  function paintToBottom() {
+    const b = $('#toBottom'); if (!b) return;
+    const dist = convEl.scrollHeight - convEl.scrollTop - convEl.clientHeight;
+    const show = !!selected && dist > 240;
+    b.classList.toggle('show', show);
+    if (show) {
+      b.style.bottom = (($('.col.tx .ft')?.offsetHeight || 76) + 14) + 'px';
+      const nb = b.querySelector('.nb');
+      nb.hidden = !tx.below; nb.textContent = tx.below ? '· ' + tx.below + ' 条新消息' : '';
+    }
+  }
+  $('#toBottom').onclick = () => { tx.stick = true; tx.below = 0; convEl.scrollTo({ top: convEl.scrollHeight, behavior: 'smooth' }); paintToBottom(); };
   convEl.addEventListener('scroll', () => {
     if (!selected) return;
     tx.stick = convEl.scrollTop + convEl.clientHeight >= convEl.scrollHeight - 40;
+    if (tx.stick) tx.below = 0;
+    paintToBottom();
     if (convEl.scrollTop < 40 && tx.hasMoreOlder && !tx.loading) loadOlder();
   });
   $('#backToList').onclick = () => document.body.classList.remove('show-tx');
@@ -1356,15 +1576,26 @@
   let pending = [];
   const renderPending = () => { const box = $('#pending'); box.innerHTML = ''; box.style.display = pending.length ? 'flex' : 'none'; pending.forEach((f, i) => { const c = document.createElement('span'); c.className = 'chip'; c.textContent = '📄 ' + f.name + ' (' + fmtSize(f.size) + ')'; const x = document.createElement('a'); x.href = '#'; x.textContent = '×'; x.title = '移除'; x.onclick = (ev) => { ev.preventDefault(); pending.splice(i, 1); renderPending(); }; c.appendChild(x); box.appendChild(c); }); };
   const outText = $('#outText'), sendBtn = $('#sendBtn');
-  const updateComposer = () => { outText.style.height = 'auto'; outText.style.height = Math.min(outText.scrollHeight, 192) + 'px'; sendBtn.hidden = !(outText.value.trim() || pending.length); };
+  const SEND_ICON = sendBtn.innerHTML;
+  let sending = false; // a send POST is in flight: block duplicates, show progress in the button
+  const updateComposer = () => { outText.style.height = 'auto'; outText.style.height = Math.min(outText.scrollHeight, 192) + 'px'; sendBtn.hidden = !(outText.value.trim() || pending.length || sending); };
+  const paintSending = () => {
+    document.querySelector('.composer').classList.toggle('sending', sending);
+    document.querySelector('.composer').setAttribute('aria-busy', String(sending));
+    sendBtn.disabled = sending;
+    sendBtn.innerHTML = sending ? '<span class="spin" aria-hidden="true"></span>' : SEND_ICON;
+    sendBtn.title = sending ? '发送中…' : '发送（Enter；Shift+Enter 换行）';
+    updateComposer();
+  };
   outText.addEventListener('input', updateComposer);
   $('#attachBtn').onclick = () => $('#fileInput').click();
   $('#fileInput').onchange = () => { for (const f of $('#fileInput').files) pending.push(f); $('#fileInput').value = ''; renderPending(); updateComposer(); };
   const send = async () => {
-    const t = $('#outText').value.trim(); if ((!t && !pending.length) || !selected) return;
+    const t = $('#outText').value.trim(); if (sending || (!t && !pending.length) || !selected) return;
     const target = selected;
     const base = tx.messages[tx.messages.length - 1];
-    const files = pending; pending = []; renderPending(); outText.value = ''; outText.style.height = 'auto'; sendBtn.hidden = true; tx.stick = true;
+    const files = pending; pending = []; renderPending(); outText.value = ''; outText.style.height = 'auto'; tx.stick = true; tx.below = 0;
+    sending = true; paintSending();
     try {
       if (!files.length) await api('POST', '/api/session/send', { ...selected, text: t });
       else { const fd = new FormData(); fd.append('ref', JSON.stringify(selected)); fd.append('text', t); for (const f of files) fd.append('file', f, f.name); toast('正在上传 ' + files.length + ' 个文件…'); await apiForm('/api/session/send', fd); }
@@ -1376,10 +1607,71 @@
       renderTx();
       // Reflect the send on the page/status right away instead of waiting for the next poll tick.
       lastPoll = Date.now(); readTx(); loadStatus();
-    } catch (e) { toast('发送失败：' + e.message); }
+    } catch (e) {
+      toast('发送失败：' + e.message, 'error');
+      // Put the draft back (unless the user already typed something new) so a failed send loses nothing.
+      if (!outText.value) outText.value = t;
+      if (files.length) { pending = [...files, ...pending]; renderPending(); }
+    } finally { sending = false; paintSending(); }
   };
   $('#sendBtn').onclick = send;
   outText.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); if (!sendBtn.hidden) send(); } });
+
+  // ---- command palette (Ctrl/⌘+K) + tab shortcuts + Esc layering ----
+  function openPinned(t) {
+    // Cross-node tab: point the left column at that node too, without setNodeSel's restore dance.
+    const node = nodeOf(t.site) || 'local';
+    if (node !== nodeSel) { nodeSel = node; localStorage.setItem('agent_bridge_node', node); }
+    document.querySelector('nav button[data-tab="debug"]').click();
+    void selectTask({ site: t.site, name: t.name, url: t.url });
+  }
+  let paletteEl = null;
+  function closePalette() { paletteEl?.remove(); paletteEl = null; }
+  function openPalette() {
+    closePalette();
+    const back = document.createElement('div'); back.className = 'dlg-back palette-back';
+    const d = document.createElement('div'); d.className = 'dlg palette'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', '搜索会话');
+    d.innerHTML = '<input type="search" placeholder="搜索会话或站点…" aria-label="搜索会话"><div class="plist"></div><div class="phint">↑↓ 选择 · Enter 打开 · Esc 关闭 · Ctrl/⌘+K 搜索 · Alt+1..8 切 tab</div>';
+    back.appendChild(d); document.body.appendChild(back); paletteEl = back;
+    back.onclick = (e) => { if (e.target === back) closePalette(); };
+    const input = d.querySelector('input'), list = d.querySelector('.plist');
+    let items = [], sel = 0;
+    const all = () => allSiteKeys().flatMap((site) => (taskLists[site]?.tasks || []).map((task) => ({ site, name: task.name, url: task.url })));
+    const paint = () => {
+      const q = input.value.trim().toLocaleLowerCase();
+      items = all().filter((t) => !q || (t.name + ' ' + siteName(t.site)).toLocaleLowerCase().includes(q)).slice(0, 50);
+      sel = Math.min(sel, Math.max(0, items.length - 1));
+      list.replaceChildren(...(items.length ? items.map((t, i) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'pitem' + (i === sel ? ' sel' : ''); b.dataset.family = familyOf(t.site);
+        b.innerHTML = provider(t.site) + '<span class="pn">' + esc(t.name) + '</span><span class="ps">' + esc(siteName(t.site)) + '</span>';
+        b.onmouseenter = () => { if (sel !== i) { sel = i; paint(); } };
+        b.onclick = () => { closePalette(); openPinned(t); };
+        return b;
+      }) : [Object.assign(document.createElement('div'), { className: 'pempty', textContent: '没有匹配的会话' })]));
+      list.querySelector('.pitem.sel')?.scrollIntoView({ block: 'nearest' });
+    };
+    input.addEventListener('input', () => { sel = 0; paint(); });
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); sel = Math.min(Math.max(0, sel + (ev.key === 'ArrowDown' ? 1 : -1)), Math.max(0, items.length - 1)); paint(); }
+      else if (ev.key === 'Enter' && items[sel]) { ev.preventDefault(); const t = items[sel]; closePalette(); openPinned(t); }
+    });
+    paint(); input.focus();
+  }
+  document.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'k') { ev.preventDefault(); paletteEl ? closePalette() : openPalette(); return; }
+    // Ctrl+1..8 is reserved for browser-tab switching in Chrome/Edge and may never reach the page; Alt+1..8 is the reliable twin.
+    if ((ev.ctrlKey || ev.altKey) && !ev.metaKey && /^Digit[1-8]$/.test(ev.code)) {
+      const t = pinnedTabs[Number(ev.code.slice(5)) - 1];
+      if (t) { ev.preventDefault(); openPinned(t); }
+      return;
+    }
+    if (ev.key === 'Escape') {
+      if (document.getElementById('lightbox')) { closeLightbox(); return; }
+      if (paletteEl) { closePalette(); return; }
+      const dlgs = document.querySelectorAll('.dlg-back');
+      if (dlgs.length) dlgs[dlgs.length - 1].remove();
+    }
+  });
   // Transcript polling: every 1.5s while a reply is awaited, otherwise every 5s (local) / 8s (remote) while shown.
   let lastPoll = 0;
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadStatus(); if (selected) readTx(); } });

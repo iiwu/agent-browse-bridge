@@ -1,5 +1,5 @@
 //! muse.ai adapter — mirrors src/adapters/muse.ts. Page scripts come from page/muse/*.js and page/_shared/*.js.
-use crate::adapter::{AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
+use crate::adapter::{download_via_page, AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
 use crate::browse::{ref_of, ref_of_re, tab_hung, wait_composer};
 use crate::types::*;
 use crate::adapter::Probe;
@@ -575,11 +575,15 @@ impl SiteAdapter for MuseAdapter {
     async fn download_attachment(&self, task: &Task, attachment_name: &str) -> Result<DownloadedFile> {
         self.ensure_ready().await?;
         if !self.shows_task(task).await? { self.open_task(task).await?; }
-        // Phase 1..3 are a page-side blob capture streamed through postMessage (muse.ts). The console proxies the
-        // file; this port keeps the same page scripts via a dedicated file.
-        let js = self.base().page("download_hook", &[("PICK", String::new()), ("attachmentName", json!(attachment_name).to_string())]).ok();
-        let _ = js;
-        bail!("muse: attachment download is not ported yet")
+        download_via_page(&self.ctx, attachment_name).await
+    }
+
+    async fn stop(&self) -> Result<()> {
+        // Bare eval, no lock/navigation (see trait): click the same Stop/Cancel button activity() watches for.
+        // Prefer an explicit stop-generating label over a generic Cancel (a dialog's Cancel is not a stop).
+        let clicked = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const btns = [...document.querySelectorAll('button')].filter((b) => !b.disabled); const label = (b) => (b.getAttribute('aria-label') || b.textContent || '').trim(); const b = btns.find((x) => /^stop( generating| response| streaming)?\b/i.test(label(x))) || btns.find((x) => /^cancel\b/i.test(label(x)) && !x.closest('[role="dialog"], [aria-modal="true"]')); if (!b) return 'none'; b.click(); return 'ok'; })()"#).await?;
+        if clicked.as_str() != Some("ok") { bail!("muse: 没有正在生成的回复可停止"); }
+        Ok(())
     }
 
     async fn upload_files(&self, task: &Task, paths: &[String]) -> Result<()> {
@@ -640,9 +644,9 @@ impl SiteAdapter for MuseAdapter {
         Ok(vec![direct_links(&clean_text(tail.as_str().unwrap_or("")))])
     }
 
-    fn caps(&self) -> Caps { Caps { create: true, rename: true, archive: true, unarchive: true, del: true } }
+    fn caps(&self) -> Caps { Caps { create: true, stop: true, rename: true, archive: true, unarchive: true, del: true } }
 
-    async fn create_task(&self) -> Result<Task> {
+    async fn create_task(&self, first_text: &str) -> Result<Task> {
         self.ensure_ready().await?;
         self.panel_outline().await?;
         let before_url = self.base().url().await.unwrap_or_default();
@@ -662,6 +666,9 @@ impl SiteAdapter for MuseAdapter {
         }, 10_000, true).await?;
         self.wait_composer().await?;
         if !ready { bail!("muse: 点了「New side chat」但页面没有变化（URL/会话行/当前会话均未变）"); }
+        // Contract choice: a non-empty name is sent as the first message (which also gives the thread its
+        // URL/title); empty keeps the old behaviour — an empty side chat the console then writes into.
+        if !first_text.trim().is_empty() { self.send(first_text.trim()).await?; }
         self.current_task().await?.ok_or_else(|| anyhow::anyhow!("muse: 新建后读不到当前会话"))
     }
 
