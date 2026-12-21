@@ -862,8 +862,14 @@
   const convEl = $('#conv');
   const txKey = (t) => `agent_bridge_tx10_${t.site}_${t.name}`; // v10: messages carry kind/title (document cards); v9 caches lack them and would render cards as plain documents until refreshed. v9: 64-bit id hashes (v8 was 32-bit), older caches never overlap -> the merge would double every message
   let tx = { messages: [], hasMoreOlder: true, showing: true, loading: false, stick: true };
-  // Sends awaiting a reply: task key -> { text, at }. Drives transcript polling and the typing indicator.
+  // Sends awaiting a reply: task key -> { text, at, steps, baseId, baseCount, idleSince }. Drives transcript
+  // polling and the typing indicator. baseId/baseCount snapshot the transcript at send time: the old code found
+  // our send by exact text match only, so a page-rewritten text (attachment/quote/stamp) never matched and
+  // "等待回复…" stuck until AWAIT_MAX_MS even with the reply already shown and activity idle.
   const awaiting = new Map();
+  // Typing indicator only while a reply can still be coming: activity idle with an assistant message last
+  // (local echo counts as last right after sending, so the indicator still shows until our message lands).
+  const showTyping = (aw) => !!aw && !(tx.activity && !tx.activity.busy && tx.messages[tx.messages.length - 1]?.role === 'assistant');
   const AWAIT_MAX_MS = 15 * 60_000;
   // The page's copy of what we sent: same text, or (file-only sends) same attachment names with empty text.
   const stripStamp = (t) => (t || '').replace(/\s*\d{1,2}:\d{2}\s*[AP]M\s*$/, '').trim();
@@ -882,7 +888,8 @@
     $('#taskIm').textContent = imBindingsOf(t).length ? 'IM：' + imBindingsOf(t).join(', ') : '';
     // Same messages, same flags => keep the DOM (and the user's selection); only the live typing label may move.
     const aw = tx.showing ? awaiting.get(chatKeyOf(t)) : null;
-    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', !!aw, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval, m.kind, m.title])]);
+    const typing = showTyping(aw);
+    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', typing, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval, m.kind, m.title])]);
     if (tx.__key === key) {
       const lv = convEl.querySelector('.typing .live');
       if (lv) lv.textContent = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
@@ -915,7 +922,7 @@
     if (tx.showing && tx.activity && tx.activity.blocked) { const bb = document.createElement('div'); bb.className = 'banner error'; bb.innerHTML = '<span>无法发送：' + esc(tx.activity.blocked) + '</span>'; col.appendChild(bb); }
     outText.placeholder = tx.activity && tx.activity.blocked ? '暂时无法发送' : '输入消息…';
     {
-      if (aw) {
+      if (typing) {
         const tp = document.createElement('div'); tp.className = 'typing'; tp.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
         const live = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
         const lbl = document.createElement('span'); lbl.className = 'live'; lbl.textContent = live; tp.appendChild(lbl);
@@ -1131,15 +1138,33 @@
     } catch (e) { /* transient */ }
     finally { myTx.reading = false; }
   }
-  // A send is answered once the transcript shows our text followed by an assistant message (text or a card), or
-  // after AWAIT_MAX_MS. Shared by the fresh-read and the unchanged-read paths so a stuck "等待回复…" cannot outlive the reply.
+  // A send is answered by any of: (a) an assistant message after the send-time baseline (any kind — empty-text
+  // approval/widget cards count, the old text/attachments requirement missed them); (b) activity idle with an
+  // assistant message last that is not the baseline one; (c) our text (last match, not first — repeated texts
+  // misjudged) followed by an assistant message; (d) fallback: activity continuously idle, assistant last,
+  // >60 s since send (reply merged into the baseline message, or baseline lost). AWAIT_MAX_MS caps it all.
+  // Shared by the fresh-read and unchanged-read paths so a stuck "等待回复…" cannot outlive the reply.
   function clearAwaited(me, myTx) {
     const aw = awaiting.get(chatKeyOf(me));
     if (!aw) return;
-    let ui = -1;
-    myTx.messages.forEach((m, i) => { if (ui < 0 && isOurSend(m, aw.text)) ui = i; });
-    const answered = ui >= 0 && myTx.messages.slice(ui + 1).some((m) => m.role === 'assistant' && ((m.text && m.text.trim()) || m.attachments?.length));
-    if (answered || Date.now() - aw.at > AWAIT_MAX_MS) awaiting.delete(chatKeyOf(me));
+    const now = Date.now();
+    const real = myTx.messages.filter((m) => !m.local);
+    const last = real[real.length - 1];
+    const idle = !!myTx.activity && !myTx.activity.busy;
+    let answered = false;
+    const bi = aw.baseId ? real.map((m) => m.id).lastIndexOf(aw.baseId) : -1;
+    if (bi >= 0) answered = real.slice(bi + 1).some((m) => m.role === 'assistant');
+    else if (!aw.baseId && real.length > (aw.baseCount || 0)) answered = real.slice(aw.baseCount || 0).some((m) => m.role === 'assistant');
+    if (!answered && idle && last?.role === 'assistant' && last.id !== aw.baseId) answered = true;
+    if (!answered) {
+      let ui = -1;
+      real.forEach((m, i) => { if (isOurSend(m, aw.text)) ui = i; });
+      answered = ui >= 0 && real.slice(ui + 1).some((m) => m.role === 'assistant');
+    }
+    if (idle && last?.role === 'assistant') { if (!aw.idleSince) aw.idleSince = now; }
+    else aw.idleSince = null;
+    if (!answered && aw.idleSince && now - aw.at > 60_000 && now - aw.idleSince >= 3000) answered = true;
+    if (answered || now - aw.at > AWAIT_MAX_MS) awaiting.delete(chatKeyOf(me));
   }
   async function loadOlder() {
     if (!selected || tx.opening || tx.loading) return; tx.loading = true; renderTx();
@@ -1181,12 +1206,13 @@
   const send = async () => {
     const t = $('#outText').value.trim(); if ((!t && !pending.length) || !selected) return;
     const target = selected;
+    const base = tx.messages[tx.messages.length - 1];
     const files = pending; pending = []; renderPending(); outText.value = ''; outText.style.height = 'auto'; sendBtn.hidden = true; tx.stick = true;
     try {
       if (!files.length) await api('POST', '/api/session/send', { ...selected, text: t });
       else { const fd = new FormData(); fd.append('ref', JSON.stringify(selected)); fd.append('text', t); for (const f of files) fd.append('file', f, f.name); toast('正在上传 ' + files.length + ' 个文件…'); await apiForm('/api/session/send', fd); }
       // Show our message right away; the page's copy replaces it on the next read. Poll until the reply lands.
-      awaiting.set(chatKeyOf(target), { text: t || files.map((f) => f.name).join(' '), at: Date.now(), steps: [] });
+      awaiting.set(chatKeyOf(target), { text: t || files.map((f) => f.name).join(' '), at: Date.now(), steps: [], baseId: base?.id || null, baseCount: tx.messages.length, idleSince: null });
       if (selected !== target) return;
       tx.messages.push({ id: 'local-' + Date.now(), role: 'user', text: t, time: '', date: '', local: true, attachments: files.map((f) => ({ name: f.name, kind: 'file' })) });
       tx.showing = true;
