@@ -230,7 +230,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         return Ok(sse(deps));
     }
     if method == Method::GET && path == "/api/status" {
-        return Ok(jresp(StatusCode::OK, status(&deps).await));
+        return Ok(jresp(StatusCode::OK, status(deps.clone()).await));
     }
     if method == Method::GET && path == "/api/version" {
         // Force a fresh check (the console's "check for updates" button).
@@ -470,6 +470,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
 ///   POST join   { addr, pin }        -> sends our node + the PIN to the peer's fed/accept; both sides now paired
 ///   POST accept { addr, pin, node }  -> a peer claims the PIN we issued in `pair`; returns our node + a fresh pair token
 ///   GET  peers / POST unpair { node } (console token)
+///   GET  status                       -> this node's own site state only (pair or console token; see local_peer_status)
 async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<String, String>, req: Request<Incoming>) -> Response<Boxed> {
     fn jresp(s: StatusCode, v: Value) -> Response<Boxed> { json_resp(s, v).map(|b| b.boxed()) }
     fn eresp(s: StatusCode, m: &str) -> Response<Boxed> { err_resp(s, m).map(|b| b.boxed()) }
@@ -485,6 +486,13 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
     if console && *method == Method::GET && op == "peers" {
         let peers: Vec<Value> = fed.peers().into_iter().map(|p| json!({ "node": p.node, "name": p.name, "addr": p.addr, "pairedAt": p.paired_at, "lastSeen": p.last_seen })).collect();
         return jresp(StatusCode::OK, json!({ "node": me, "peers": peers }));
+    }
+    if *method == Method::GET && op == "status" {
+        // A paired peer asks how THIS node's sites are doing (activity/auth/ping) so its dashboard can show
+        // remote state truthfully. Local sites only, never our own `remote` merge: peers asking each other
+        // must not recurse. The pair token is the credential, same as every other federated call.
+        if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        return jresp(StatusCode::OK, local_peer_status(&deps).await);
     }
     let body = serde_json::from_slice::<Value>(&read_body(req).await).unwrap_or(Value::Null);
     if *method == Method::POST && op == "pair" {
@@ -573,14 +581,158 @@ fn mask_secrets(v: &mut Value) {
     walk(v);
 }
 
-async fn status(deps: &WebDeps) -> Value {
-    // The three legs are independent (relay state / current tasks / activity); run them concurrently
-    // instead of serially. Per-tab relay calls still serialize inside browse, so this mainly overlaps
-    // relay status with page evals and sites with each other.
-    let (relay, current, activities) = tokio::join!(deps.browse.status(), deps.sessions.current(), deps.sessions.activities());
+/// This node's own site state, for a paired peer's dashboard (GET /api/fed/status). Site keys are LOCAL
+/// (`muse@helium`); the asking peer qualifies them with our node id when merging. Deliberately no `remote`
+/// field and no relay/config detail: a peer needs site state, not our console internals, and peers polling
+/// each other must never recurse into each other's merges.
+async fn local_peer_status(deps: &WebDeps) -> Value {
+    let (current, activities) = tokio::join!(deps.sessions.current(), deps.sessions.activities());
     let blocked: Value = activities.iter().map(|(k, v)| (k.clone(), json!(v.blocked.clone().unwrap_or_default()))).collect::<serde_json::Map<String, Value>>().into();
     let caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"create": c.create, "stop": c.stop, "rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
     let sites: Vec<Value> = deps.sites.iter().map(|(s, t, b)| json!({"site": s, "tab": t, "browser": b})).collect();
+    json!({
+        "node": deps.fed.node_info(),
+        "version": crate::update::CURRENT,
+        "activities": activities,
+        "authRequired": deps.hub.auth_required(),
+        "lastPing": deps.hub.last_ping(),
+        "heartbeatSeconds": deps.cfg.heartbeat_seconds.unwrap_or(60),
+        "blocked": blocked,
+        "caps": caps,
+        "current": current,
+        "sites": sites,
+    })
+}
+
+// ---- remote peer status (dashboard truth for federated sites) ----
+// /api/status must never wait on a peer: it answers from this cache and refreshes stale entries in the
+// background (stale-while-revalidate). A dead peer costs one background fetch per backoff window, never
+// console latency. First poll after pairing/startup shows the placeholder; the next 2 s poll has data.
+struct RemoteEntry {
+    /// The per-peer object exactly as served under status.remote[<nodeId>] (site keys already qualified).
+    value: Value,
+    next_refresh: std::time::Instant,
+    refreshing: bool,
+}
+
+fn remote_cache() -> &'static Mutex<HashMap<String, RemoteEntry>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, RemoteEntry>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remote_placeholder(name: &str) -> Value {
+    json!({ "name": name, "online": false, "error": "pending", "fetchedAt": null, "heartbeatSeconds": null,
+            "activities": {}, "authRequired": {}, "lastPing": {}, "blocked": {}, "caps": {}, "current": {}, "sites": [] })
+}
+
+/// Re-key a peer-reported site map with the peer's node suffix (`muse@helium` -> `muse@helium@<node>`),
+/// dropping anything that is not the peer's own site (its peers' sites must never be re-aggregated).
+fn qualify_map(v: &Value, node: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some(m) = v.as_object() {
+        for (s, x) in m { if is_own_site_key(s) { out.insert(Federate::qualify(s, node), x.clone()); } }
+    }
+    Value::Object(out)
+}
+
+/// Normalise a peer's fed/status answer (or an older peer's /api/status, whose map is `activity`) into the
+/// status.remote[<nodeId>] shape, with qualified site keys throughout.
+fn normalize_remote(name: &str, node: &str, v: &Value) -> Value {
+    let acts = if v.get("activities").is_some() { &v["activities"] } else { &v["activity"] };
+    let sites: Vec<Value> = v["sites"].as_array().map(|a| a.iter()
+        .filter(|s| s["site"].as_str().map(is_own_site_key).unwrap_or(false))
+        .map(|s| json!({ "site": Federate::qualify(s["site"].as_str().unwrap_or(""), node), "tab": s["tab"], "browser": s["browser"] }))
+        .collect()).unwrap_or_default();
+    json!({
+        "name": name,
+        "online": true,
+        "error": null,
+        "fetchedAt": chrono::Local::now().timestamp_millis(),
+        "heartbeatSeconds": v["heartbeatSeconds"],
+        "activities": qualify_map(acts, node),
+        "authRequired": qualify_map(&v["authRequired"], node),
+        "lastPing": qualify_map(&v["lastPing"], node),
+        "blocked": qualify_map(&v["blocked"], node),
+        "caps": qualify_map(&v["caps"], node),
+        "current": qualify_map(&v["current"], node),
+        "sites": sites,
+    })
+}
+
+async fn refresh_remote(deps: Arc<WebDeps>, node: String, name: String) {
+    let fed = deps.fed.clone();
+    // 5 s is generous for a LAN read whose legs are cached peer-side, and it only ever runs in background.
+    let got = match fed.call_timeout(&node, "GET", "fed/status", None, Some(std::time::Duration::from_secs(5))).await {
+        Ok(v) => Ok(v),
+        // An older peer build has no fed/status; its /api/status already accepts the pair token and carries
+        // the same site maps (and predates the remote merge, so asking it cannot recurse).
+        Err(e) if e.to_string().contains("404") => fed.call_timeout(&node, "GET", "status", None, Some(std::time::Duration::from_secs(5))).await,
+        Err(e) => Err(e),
+    };
+    if let Some(e) = remote_cache().lock().get_mut(&node) {
+        e.refreshing = false;
+        match got {
+            Ok(v) => { e.value = normalize_remote(&name, &node, &v); e.next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(4); }
+            // Keep the last good maps under remote[] for diagnosis, but online=false stops the top-level
+            // merge below from presenting stale busy/auth state as current truth.
+            Err(err) => { e.value["online"] = json!(false); e.value["error"] = json!(err.to_string()); e.next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(10); }
+        }
+    }
+}
+
+/// status.remote: { <peerNodeId>: { name, online, error, fetchedAt, heartbeatSeconds,
+///   activities: {<qualifiedSite>: activity}, authRequired: {<qualifiedSite>: bool},
+///   lastPing: {<qualifiedSite>: epochSec}, blocked/caps/current likewise, sites: [{site, tab, browser}] } }
+/// Synchronous and cache-only; stale entries refresh in the background.
+fn remote_status(deps: &Arc<WebDeps>) -> Value {
+    let peers = deps.fed.peers();
+    let mut out = serde_json::Map::new();
+    let mut spawn: Vec<(String, String)> = Vec::new();
+    {
+        let mut cache = remote_cache().lock();
+        cache.retain(|node, _| peers.iter().any(|p| &p.node == node));
+        for p in &peers {
+            let e = cache.entry(p.node.clone()).or_insert_with(|| RemoteEntry { value: remote_placeholder(&p.name), next_refresh: std::time::Instant::now(), refreshing: false });
+            e.value["name"] = json!(p.name);
+            if !e.refreshing && std::time::Instant::now() >= e.next_refresh { e.refreshing = true; spawn.push((p.node.clone(), p.name.clone())); }
+            out.insert(p.node.clone(), e.value.clone());
+        }
+    }
+    for (node, name) in spawn { let d = deps.clone(); tokio::spawn(async move { refresh_remote(d, node, name).await; }); }
+    Value::Object(out)
+}
+
+/// Fold online peers' qualified site keys into a top-level status map (activity/authRequired/...), so the
+/// console's existing per-site lookups work for remote sites unchanged. Local keys always win (qualified
+/// keys cannot collide with them anyway); offline peers contribute nothing here.
+fn merge_remote(remote: &Value, dst: &mut Value, key: &str) {
+    let (Some(peers), Some(dst)) = (remote.as_object(), dst.as_object_mut()) else { return };
+    for p in peers.values() {
+        if p["online"].as_bool() != Some(true) { continue; }
+        if let Some(m) = p[key].as_object() { for (s, x) in m { dst.entry(s.clone()).or_insert_with(|| x.clone()); } }
+    }
+}
+
+async fn status(deps: Arc<WebDeps>) -> Value {
+    // The three legs are independent (relay state / current tasks / activity); run them concurrently
+    // instead of serially. Per-tab relay calls still serialize inside browse, so this mainly overlaps
+    // relay status with page evals and sites with each other. Remote peer state comes from the cache
+    // (remote_status never blocks on a peer).
+    let (relay, current, activities) = tokio::join!(deps.browse.status(), deps.sessions.current(), deps.sessions.activities());
+    let remote = remote_status(&deps);
+    let mut activity: Value = serde_json::to_value(&activities).unwrap_or_else(|_| json!({}));
+    let mut blocked: Value = activities.iter().map(|(k, v)| (k.clone(), json!(v.blocked.clone().unwrap_or_default()))).collect::<serde_json::Map<String, Value>>().into();
+    let mut caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"create": c.create, "stop": c.stop, "rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
+    let sites: Vec<Value> = deps.sites.iter().map(|(s, t, b)| json!({"site": s, "tab": t, "browser": b})).collect();
+    let mut current: Value = serde_json::to_value(&current).unwrap_or_else(|_| json!({}));
+    let mut auth_required: Value = serde_json::to_value(deps.hub.auth_required()).unwrap_or_else(|_| json!({}));
+    let mut last_ping: Value = serde_json::to_value(deps.hub.last_ping()).unwrap_or_else(|_| json!({}));
+    merge_remote(&remote, &mut activity, "activities");
+    merge_remote(&remote, &mut blocked, "blocked");
+    merge_remote(&remote, &mut caps, "caps");
+    merge_remote(&remote, &mut current, "current");
+    merge_remote(&remote, &mut auth_required, "authRequired");
+    merge_remote(&remote, &mut last_ping, "lastPing");
     json!({
         "uptimeSec": deps.started_at.elapsed().as_secs(),
         "version": deps.updater.snapshot(),
@@ -589,16 +741,17 @@ async fn status(deps: &WebDeps) -> Value {
         "tabs": null,
         "bindings": [],
         "seenChats": [],
-        "defaultTask": deps.cfg.default_task.as_ref().map(|d| json!({"site": d.site, "name": d.name})).unwrap_or(json!({"site":"hark","name":"Main chat"})),
+        "defaultTask": {"site": "hark", "name": "Main chat"},
         "tracker": {"pollMs": deps.hub.tracker.poll_ms, "quietPolls": deps.hub.tracker.quiet_polls, "timeoutMs": deps.hub.tracker.timeout_ms},
         "current": current,
-        "activity": activities,
-        "authRequired": deps.hub.auth_required(),
-        "lastPing": deps.hub.last_ping(),
+        "activity": activity,
+        "authRequired": auth_required,
+        "lastPing": last_ping,
         "heartbeatSeconds": deps.cfg.heartbeat_seconds.unwrap_or(60),
         "blocked": blocked,
         "caps": caps,
         "sites": sites,
+        "remote": remote,
         "configPath": deps.cfg_path,
         "notify": null,
         "counts": {"logs": deps.hub.bus.logs.lock().len(), "traces": deps.hub.bus.traces.lock().len(), "inbound": deps.hub.bus.inbounds.lock().len(), "replies": deps.hub.bus.replies.lock().len()},

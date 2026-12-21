@@ -23,6 +23,9 @@ pub struct TaskRef {
 #[derive(Serialize, Clone)]
 pub struct ReadOut {
     pub messages: Vec<TranscriptMessage>,
+    /// Wire name is camelCase: the console reads `r.hasMoreOlder` (as session::older already emitted);
+    /// without the rename this serialised as `has_more_older` and the console never saw the value.
+    #[serde(rename = "hasMoreOlder")]
     pub has_more_older: bool,
     pub task: Task,
     pub url: String,
@@ -218,11 +221,19 @@ impl Sessions {
         self.hub.with_site(&r.site, |a| async move {
             a.ensure_ready().await?;
             if !a.shows_task(&task).await? { a.open_task(&task).await?; }
-            let before = a.read_transcript().await?.messages.len();
-            a.load_older().await?;
+            let before = a.read_transcript().await?;
+            let before_len = before.messages.len();
+            let before_first = before.messages.first().map(|m| m.id.clone());
+            // changed = the page row set moved during the scroll wait; the re-read below is the authority
+            // (a slow load can land after load_older's poll cap but before this read), so it does not gate.
+            let _changed = a.load_older().await?;
             let t = a.read_transcript().await?;
             self.sig.lock().remove(&format!("{}:{}", r.site, task.name));
-            Ok(json!({ "messages": t.messages, "hasMoreOlder": t.messages.len() > before, "task": task, "showing": true }))
+            // No growth in row count and the same head message: the scroll loaded nothing, there is no
+            // older history — answer false exactly, whatever the read estimate says. Growth plus the
+            // adapter's estimate (which also knows an exhausted head) decides the rest.
+            let grew = t.messages.len() > before_len || t.messages.first().map(|m| &m.id) != before_first.as_ref();
+            Ok(json!({ "messages": t.messages, "hasMoreOlder": grew && t.has_more_older, "task": task, "showing": true }))
         }, None).await
     }
 

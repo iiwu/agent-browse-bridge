@@ -21,6 +21,9 @@ pub struct MuseAdapter {
     thread_urls: Mutex<HashMap<String, String>>,
     ordinals: Mutex<HashMap<String, (String, usize)>>,
     baseline: Mutex<String>,
+    /// Head message ids (hash_id form) where load_older already proved there is no older history,
+    /// so read_transcript's estimate does not resurrect "load more" for that thread. Capped, oldest dropped.
+    older_exhausted: Mutex<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -72,11 +75,13 @@ struct RawMsg {
     approval: Option<Value>,
     #[serde(default)] kind: String,
     #[serde(default)] title: String,
+    #[serde(default)] reactions: Vec<String>,
+    #[serde(default, rename = "replyTo")] reply_to: Option<String>,
 }
 
 impl MuseAdapter {
     pub fn new(ctx: AdapterContext) -> Arc<dyn SiteAdapter> {
-        Arc::new(MuseAdapter { ctx, pruned: std::sync::atomic::AtomicBool::new(false), thread_urls: Mutex::new(HashMap::new()), ordinals: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()) })
+        Arc::new(MuseAdapter { ctx, pruned: std::sync::atomic::AtomicBool::new(false), thread_urls: Mutex::new(HashMap::new()), ordinals: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()), older_exhausted: Mutex::new(Vec::new()) })
     }
     fn base(&self) -> Base<'_> {
         Base { ctx: &self.ctx, family: "muse" }
@@ -548,18 +553,33 @@ impl SiteAdapter for MuseAdapter {
             // content hash only for layouts without it.
             let id = if m.mid.is_empty() { hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(","))) } else { hash_id(&m.mid) };
             let approval = m.approval.and_then(|v| serde_json::from_value::<ApprovalRequest>(v).ok());
-            TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval, kind: if m.kind == "card" { m.kind } else { String::new() }, title: direct_links(m.title.trim()) }
-        }).collect();
-        Ok(Transcript { messages, has_more_older: true })
+            let kind = clean_kind(&m.kind);
+            let title = if kind.is_empty() { String::new() } else { direct_links(m.title.trim()) };
+            TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval, kind, title, reactions: clean_reactions(m.reactions), reply_to: clean_reply_to(m.reply_to) }
+        }).collect::<Vec<_>>();
+        // Estimate, not a constant: row count + scroller geometry from the page script, unless load_older
+        // already proved this head row has nothing older behind it.
+        let metric = |k: &str| parsed.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let exhausted = messages.first().map(|m| self.older_exhausted.lock().contains(&m.id)).unwrap_or(false);
+        let has_more_older = !exhausted && estimate_has_more_older(messages.len(), metric("scrollTop"), metric("scrollHeight"), metric("clientHeight"));
+        Ok(Transcript { messages, has_more_older })
     }
 
-    async fn load_older(&self) -> Result<()> {
+    async fn load_older(&self) -> Result<bool> {
         let before = self.signature().await.unwrap_or_default();
+        // Head row's native id, to remember exhaustion against (read_transcript compares hash_id of it).
+        let head = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return ''; const r = [...log.children].find((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant'); return r ? (r.getAttribute('data-message-id') || '') : ''; })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default();
         self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return 'none'; let s = log; while (s && s !== document.body) { const oy = getComputedStyle(s).overflowY; if ((oy === 'auto' || oy === 'scroll') && s.scrollHeight > s.clientHeight) break; s = s.parentElement; } s = s && s !== document.body ? s : log; s.scrollTop = 0; s.dispatchEvent(new Event('scroll', { bubbles: true })); return 'ok'; })()"#).await?;
         // Poll (250 ms, cap 2.5 s) for the row set to change instead of always sleeping the full 2.5 s;
         // no change by the cap = no older history (or it loads slower than the cap, same as before).
-        let _ = self.base().wait_for(|| async { Ok(self.signature().await.unwrap_or_default() != before) }, 2_500, true).await;
-        Ok(())
+        let changed = self.base().wait_for(|| async { Ok(self.signature().await.unwrap_or_default() != before) }, 2_500, true).await.unwrap_or(false);
+        if !changed && !head.is_empty() {
+            let mut ex = self.older_exhausted.lock();
+            let hid = hash_id(&head);
+            if !ex.contains(&hid) { ex.push(hid); }
+            while ex.len() > 32 { ex.remove(0); }
+        }
+        Ok(changed)
     }
 
     async fn shows_task(&self, task: &Task) -> Result<bool> {

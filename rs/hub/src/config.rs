@@ -1,5 +1,7 @@
-//! config.yaml — mirrors src/config.ts. Same file as the Node hub reads; the Rust hub only overrides what it must
-//! (web.port, so both hubs can run side by side).
+//! config.yaml — the Rust hub's config. Only fields with a reader live here; the Node-era dead sections
+//! (`browsers`, `channels`, `notify`, `web.enabled`) were removed, and an old config.yaml still carrying them
+//! parses fine (unknown fields are tolerated — no `deny_unknown_fields`) but earns a startup warning per key
+//! via [`dead_key_warnings`], so nobody thinks they still do something.
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,15 +14,11 @@ pub struct Config {
     pub browse_cli: Option<String>,
     pub group: Option<String>,
     pub tabs: BTreeMap<String, String>,
-    pub browsers: BTreeMap<String, BrowserConfig>,
     /// Browser for sites WITHOUT an `@browser` suffix (`edge`, or `helium-this-computer`). Unset = the relay's default
     /// browser, which is whichever extension paired first — fine on a single-browser machine, wrong on a two-browser
     /// one where the tab ids would then be created in the second browser.
     pub default_browser: Option<String>,
-    pub default_task: Option<DefaultTask>,
     pub tracker: Option<TrackerCfg>,
-    pub channels: Option<ChannelsCfg>,
-    pub notify: Option<NotifyCfg>,
     pub web: Option<WebCfg>,
     pub heartbeat_minutes: Option<u64>,
     /// Page heartbeat interval in seconds (read-only eval per managed tab, keeps the page from being
@@ -28,18 +26,10 @@ pub struct Config {
     pub heartbeat_seconds: Option<u64>,
     /// Keep Windows awake while an ask waits for its reply (SetThreadExecutionState). Default true.
     pub prevent_sleep: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-pub struct BrowserConfig {
-    pub connect: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DefaultTask {
-    pub site: String,
-    pub name: String,
+    /// Startup warnings for dead keys found in the file by [`Config::load`] (see [`dead_key_warnings`]).
+    /// Not a config key itself; main.rs logs these once at startup.
+    #[serde(skip)]
+    pub dead_config_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -57,35 +47,8 @@ impl Default for TrackerCfg {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub struct ChannelsCfg {
-    pub console: Option<Enabled>,
-    pub feishu: Option<serde_json::Value>,
-    pub dingtalk: Option<serde_json::Value>,
-    pub runner: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Enabled {
-    pub enabled: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct NotifyCfg {
-    pub enabled: Option<bool>,
-    pub poll_ms: Option<u64>,
-}
-impl Default for NotifyCfg {
-    fn default() -> Self {
-        Self { enabled: None, poll_ms: None }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
 pub struct WebCfg {
-    pub enabled: Option<bool>,
+    // No `enabled`: the console always starts. An old config's `web.enabled` is ignored + warned about.
     pub host: Option<String>,
     pub port: Option<u16>,
     pub token: Option<String>,
@@ -97,16 +60,15 @@ pub struct WebCfg {
 impl Config {
     pub fn load(path: &PathBuf) -> anyhow::Result<Config> {
         let text = std::fs::read_to_string(path)?;
-        Ok(serde_yaml::from_str(&text)?)
+        let mut cfg: Config = serde_yaml::from_str(&text)?;
+        cfg.dead_config_warnings = dead_key_warnings(&text);
+        Ok(cfg)
     }
     pub fn group(&self) -> &str {
         self.group.as_deref().unwrap_or("agent-bridge")
     }
     pub fn tracker(&self) -> TrackerCfg {
         self.tracker.clone().unwrap_or_default()
-    }
-    pub fn notify(&self) -> NotifyCfg {
-        self.notify.clone().unwrap_or_default()
     }
     /// Site keys in config order: the `tabs` map keys (hark, muse, site@browser …).
     pub fn sites(&self) -> Vec<String> {
@@ -127,6 +89,26 @@ impl Config {
     }
 }
 
+/// One startup warning per dead key still present in config.yaml. The keys themselves are simply ignored by
+/// serde (unknown-field tolerance keeps old configs parsing); this raw re-parse exists only so the user is told
+/// they do nothing, instead of the sections silently looking configured. Unknown keys NOT on this list stay
+/// silent — they may belong to a newer hub.
+pub fn dead_key_warnings(text: &str) -> Vec<String> {
+    const DEAD: &[(&str, &str)] = &[
+        ("browsers", "额外浏览器只需 tabs 里的 站点@浏览器 + defaultBrowser"),
+        ("channels", "飞书 / 钉钉 / Runner / console 渠道未移植"),
+        ("notify", "主动通知未移植"),
+        ("defaultTask", "IM 新会话默认绑定未移植，仅 /api/status 回显"),
+    ];
+    let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(text) else { return Vec::new() };
+    let has = |m: &serde_yaml::Mapping, k: &str| m.contains_key(k);
+    let mut out: Vec<String> = DEAD.iter().filter(|(k, _)| has(&root, k)).map(|(k, why)| format!("config: `{k}:` 未移植/不生效，已忽略（{why}），可从 config.yaml 删除")).collect();
+    if let Some(serde_yaml::Value::Mapping(web)) = root.get("web") {
+        if has(web, "enabled") { out.push("config: `web.enabled` 不生效，已忽略（控制台总是启动），可从 config.yaml 删除".to_string()); }
+    }
+    out
+}
+
 /// Relay tab ids must be slugs (lowercase letters, digits, dashes, <= 64). Site keys are unique, so the slug of
 /// the site key is a unique tab id: `muse@helium-this-computer` -> `muse-helium-this-computer`.
 pub fn site_slug(site: &str) -> String {
@@ -140,26 +122,23 @@ mod tests {
     use super::*;
     #[test]
     fn yaml_keys_are_camel_case_and_reach_the_structs() {
-        // Before rename_all, defaultTask / pollMs / quietPolls were silently None and fell back to hard-coded
+        // Before rename_all, pollMs / quietPolls were silently None and fell back to hard-coded
         // defaults that happened to match; defaultBrowser then made the Edge sites land in Helium.
         // Constructed from the config.yaml.example shape, NOT the developer's own config.yaml (gitignored,
         // absent in CI — this test used to fail there and pass only on one machine).
-        let c: Config = serde_yaml::from_str(
+        let text =
             "relay: http://127.0.0.1:19988\n\
              group: hark-muse\n\
              defaultBrowser: edge\n\
              tabs:\n  hark: hark\n  muse: muse\n\
-             defaultTask:\n  site: hark\n  name: Main chat\n\
              tracker:\n  pollMs: 1000\n  quietPolls: 2\n  timeoutMs: 600000\n\
              heartbeatMinutes: 10\n\
              preventSleep: true\n\
              heartbeatSeconds: 60\n\
-             web:\n  enabled: true\n  host: 0.0.0.0\n  port: 3220\n",
-        )
-        .expect("example-shaped config parses");
+             web:\n  host: 0.0.0.0\n  port: 3220\n";
+        let c: Config = serde_yaml::from_str(text).expect("example-shaped config parses");
         assert_eq!(c.default_browser.as_deref(), Some("edge"));
-        assert_eq!(c.default_task.as_ref().map(|d| d.site.as_str()), Some("hark"));
-        assert_eq!(c.default_task.as_ref().map(|d| d.name.as_str()), Some("Main chat"));
+        assert!(dead_key_warnings(text).is_empty(), "example shape has no dead keys");
         let t = c.tracker(); assert_eq!((t.poll_ms, t.quiet_polls, t.timeout_ms), (1000, 2, 600_000));
         assert_eq!(c.heartbeat_seconds, Some(60));
         assert_eq!(c.prevent_sleep, Some(true));
@@ -173,5 +152,29 @@ mod tests {
         assert_eq!(c.browser_id_for("muse@helium-this-computer"), Some(format!("helium-{host}")));
         assert_eq!(site_slug("muse@helium-this-computer"), "muse-helium-this-computer");
         assert_eq!(site_slug("hark"), "hark");
+    }
+
+    #[test]
+    fn old_config_with_dead_sections_still_parses_and_warns() {
+        // Pre-cleanup config.yaml (dead sections + an unknown future key): unknown-field tolerance must keep
+        // it parsing with live fields intact, and every dead key must earn exactly one startup warning.
+        let text =
+            "relay: http://127.0.0.1:19988\n\
+             tabs:\n  hark: hark\n\
+             browsers:\n  helium-this-computer:\n    connect: false\n\
+             defaultTask:\n  site: hark\n  name: Main chat\n\
+             channels:\n  console:\n    enabled: true\n  feishu:\n    enabled: false\n    appId: cli_xxx\n    appSecret: xxx\n\
+             notify:\n  enabled: true\n  pollMs: 20000\n\
+             web:\n  enabled: false\n  port: 3220\n\
+             someFutureKey: true\n";
+        let c: Config = serde_yaml::from_str(text).expect("old config still parses");
+        assert_eq!(c.sites(), vec!["hark".to_string()]);
+        assert_eq!(c.web.as_ref().and_then(|w| w.port), Some(3220));
+        let w = dead_key_warnings(text);
+        assert_eq!(w.len(), 5, "one warning per dead key: {w:?}");
+        for key in ["browsers", "channels", "notify", "defaultTask", "web.enabled"] {
+            assert!(w.iter().any(|m| m.contains(key) && m.contains("不生效")), "warning for {key}: {w:?}");
+        }
+        assert!(!w.iter().any(|m| m.contains("someFutureKey")), "unknown keys stay silent: {w:?}");
     }
 }

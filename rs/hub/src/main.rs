@@ -86,6 +86,9 @@ async fn run() -> Result<()> {
     // failure on a peer machine impossible to read from here).
     let bus_for_log = bus.clone();
     let log = { let base = log_fn(); Arc::new(move |m: String| { base(m.clone()); bus_for_log.log("debug", m); }) as Arc<dyn Fn(String) + Send + Sync> };
+    // Dead config sections (channels/notify/browsers/defaultTask/web.enabled) parse but do nothing; say so
+    // once at startup instead of letting an old config.yaml look configured. See config::dead_key_warnings.
+    for w in &cfg.dead_config_warnings { log(w.clone()); }
     let mut adapters: HashMap<String, Arc<dyn SiteAdapter>> = HashMap::new();
     let mut sites_out = Vec::new();
     // The relay keys its tab registry by tab id ALONE and only accepts slug ids: `tabs new {id: muse, browser:

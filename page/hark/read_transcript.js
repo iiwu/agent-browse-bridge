@@ -31,6 +31,28 @@
             return m ? { time: m[1], iso } : t ? { time: t, iso } : {};
           };
           const msgs = []; let date = '';
+          const __clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+          // Non-text cards (widget/letter/space), same conservative rule as muse: an explicit iframe or
+          // widget/letter/space testid segment, or a large mounted bubble with almost no text and no
+          // attachments. Summary/artifact cards and approvals are handled separately and never reach here;
+          // substantial text alongside an embed stays an ordinary message.
+          const widgetOf = (el, text, hasMedia) => {
+            let explicit = null;
+            for (const n of el.querySelectorAll('iframe, [data-testid]')) {
+              const tid = n.getAttribute('data-testid') || '';
+              if (n.tagName === 'IFRAME' || /(^|[-_])(widget|letter|space)([-_]|$)/i.test(tid)) { explicit = n; break; }
+            }
+            const bubble = el.querySelector('[data-testid="message-bubble"]') || el;
+            const r = bubble.getBoundingClientRect();
+            const big = r.height >= 120 && r.width >= 200;
+            if (!explicit && !(big && text.length < 20 && !hasMedia)) return null;
+            if (explicit && text.length >= 400) return null;
+            const heading = el.querySelector('h1, h2, h3');
+            const cands = [explicit && explicit.getAttribute('aria-label'), explicit && explicit.getAttribute('title'), heading && heading.textContent, (text || '').split('\n')[0]];
+            let title = '';
+            for (const c of cands) { const t = __clean(c); if (t.length >= 2 && t.length <= 120) { title = t; break; } }
+            return { title: title || '交互卡片' };
+          };
           for (const row of content.children) {
             if (!row.classList.contains('_1rkfhlb6')) continue;
             const msgEl = row.querySelector('._1rkfhlbf');
@@ -111,7 +133,10 @@
             let textHtml;
             if (textEl) textHtml = sanitizeCached(textEl.innerHTML).html;
             { const seenAtt = new Set(); for (let i = attachments.length - 1; i >= 0; i--) { if (seenAtt.has(attachments[i].name)) attachments.splice(i, 1); else seenAtt.add(attachments[i].name); } }
-            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textHtml || (textEl || !summaryHtml ? undefined : summaryHtml), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval, kind: (!textEl && summaryHtml) ? 'card' : undefined, title: (!textEl && summaryHtml && cardTitle) ? cardTitle : undefined, mid: (bubble && bubble.getAttribute('data-bubble-id')) || '' });
+            const bodyText = textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText);
+            const widget = (!approval && !summaryHtml) ? widgetOf(msgEl, bodyText, attachments.length > 0) : null;
+            msgs.push({ role: user ? 'user' : 'assistant', text: widget && !bodyText ? widget.title : bodyText, html: widget ? undefined : (textHtml || (textEl || !summaryHtml ? undefined : summaryHtml)), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval, kind: widget ? 'widget' : ((!textEl && summaryHtml) ? 'card' : undefined), title: widget ? widget.title : ((!textEl && summaryHtml && cardTitle) ? cardTitle : undefined), mid: (bubble && bubble.getAttribute('data-bubble-id')) || '' });
           }
-          return JSON.stringify({ messages: msgs });
+          // Scroller geometry for the hub's has-more-older estimate (adapter layer).
+          return JSON.stringify({ messages: msgs, scrollTop: scroller ? scroller.scrollTop : 0, scrollHeight: scroller ? scroller.scrollHeight : 0, clientHeight: scroller ? scroller.clientHeight : 0 });
         })()

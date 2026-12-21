@@ -65,7 +65,6 @@
   #tabs td.url { overflow-wrap:anywhere; max-width:420px; } #tabs tr.site td:first-child { font-weight:600; }
   .card h3 .hint { font-weight:400; text-transform:none; letter-spacing:0; }
   .cards .w4 { grid-column:span 4; } .cards .w8 { grid-column:span 8; } .cards .w12 { grid-column:1 / -1; }
-  .card .subh { margin:12px 0 4px; font-size:11px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.07em; }
   @media (max-width: 1500px) { .cards .w4, .cards .w8 { grid-column:span 6; } }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; box-shadow:var(--sh); }
   .card h3 { margin:0 0 10px; font-size:11.5px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.07em; }
@@ -73,10 +72,6 @@
   th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--mut); font-weight:500; font-size:12px; }
   code, .mono { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font-size:12px; }
-  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; font-weight:500; border:1px solid var(--line); color:var(--mut); }
-  .pill.connected, .pill.running { color:var(--ok); border-color:var(--ok); }
-  .pill.error { color:var(--err); border-color:var(--err); }
-  .pill.starting { color:var(--warn); border-color:var(--warn); }
   /* Conversation fills the window below the header; the task list can be folded away. */
   .debug { position:relative; display:grid; grid-template-columns:min(var(--sidew),45vw) minmax(0,1fr); grid-template-rows:minmax(0,1fr); flex:1; min-height:0; }
   @media (min-width:821px) {
@@ -108,11 +103,9 @@
   .col .hd { border-bottom:1px solid var(--line); }
   .debug button.icon[aria-pressed="true"] { color:var(--acc); background:color-mix(in srgb,var(--acc) 12%,var(--panel)); }
   .debug .tx.home #collapseToggle { display:none; }
-  #taskTitle, #taskUrl, #taskIm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #taskTitle, #taskUrl { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #taskTitle { font-weight:600; font-size:14px; }
   #taskUrl { flex:1; }
-  #taskIm { max-width:28%; }
-  #taskIm:empty { display:none; }
   .col .body { flex:1; min-height:0; overflow:auto; }
   /* Agent status bar: one quiet line under the title bar (muse-style: dot + text, meta right-aligned). */
   .agentbar { flex:none; display:flex; align-items:center; gap:8px; padding:6px 16px; border-bottom:1px solid var(--line); font-size:12.5px; color:var(--mut); min-height:30px; box-sizing:border-box; }
@@ -207,7 +200,6 @@
   [data-family=hark] { --brand:light-dark(#a95c16,#ffbc68); }
   .taskitem { display:flex; align-items:center; gap:7px; padding:2px 6px 2px 10px; border-radius:7px; cursor:pointer; min-height:28px; }
   .taskitem:hover { background:var(--hover); }
-  .taskitem .tags:empty { display:none; }
   /* Per-task actions (rename / archive / delete): a ⋯ button on hover, a small menu, dialogs for the two that ask. */
   /* Always in the layout (so hovering never changes the row height); merely invisible until the row is hovered. */
   .taskitem .more { flex:0 0 22px; width:22px; height:22px; border:0; border-radius:6px; background:transparent; color:var(--mut); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; font-size:15px; line-height:1; opacity:0; pointer-events:none; transition:opacity .12s; }
@@ -246,7 +238,6 @@
   .taskitem .n { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
   /* Main chat is listed like any other task (no bold); the kind is still visible through its position at the top. */
   .taskitem.main .n { font-weight:400; }
-  .taskitem .tags { display:flex; gap:3px; flex-wrap:nowrap; overflow:hidden; }
   .tag { font-size:10px; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:0 6px; white-space:nowrap; line-height:16px; }
   .tag.im { color:var(--acc); border-color:var(--acc); }
   .tag.remote { color:var(--mut); border-style:dashed; margin-left:4px; vertical-align:middle; }
@@ -286,6 +277,14 @@
   .doccard-head .tg { flex:0 0 auto; font-size:12.5px; color:var(--mut); }
   .doccard-body { padding:2px 16px 12px; border-top:1px solid var(--line); }
   .doccard-body .bubble.md { padding:8px 0 0; }
+  /* Message extras: replyTo quote bar, reactions badge row, widget placeholder card. */
+  .replyto { max-width:min(var(--bw),85%); padding:6px 12px; border-left:3px solid var(--acc); border-radius:0 10px 10px 0; background:var(--panel2); color:var(--mut); font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .reactions { display:flex; flex-wrap:wrap; gap:4px; padding:0 6px; }
+  .reactions .reaction { font-size:12px; line-height:18px; padding:0 8px; border:1px solid var(--line); border-radius:999px; background:var(--panel2); color:var(--fg); }
+  .widgetcard { width:min(var(--bw),100%); border:1px dashed var(--line); border-radius:16px; background:var(--panel); padding:12px 16px; }
+  .widgetcard .wt { font-size:14.5px; font-weight:600; overflow-wrap:anywhere; }
+  .widgetcard .ws { margin-top:4px; color:var(--mut); font-size:13.5px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .widgetcard .wh { margin-top:8px; color:var(--cap); font-size:12px; }
   .banner button { margin-left:auto; }
   .loadmore { text-align:center; padding:6px; color:var(--mut); font-size:12px; cursor:pointer; }
   .daysep { text-align:center; color:var(--mut); font-size:11px; margin:8px 0 2px; }
@@ -495,7 +494,7 @@
     <button data-tab="debug" class="active">对话</button>
     <button data-tab="config">配置</button>
     <button data-tab="peers" title="接入其他 bridge：配对后两边的站点互相可见、可互发">节点</button>
-    <button data-tab="status" title="上面：relay / 渠道 / 标签页 / 绑定 / 通知；下面：日志 | 调用记录">诊断</button>
+    <button data-tab="status" title="上面：relay / 标签页；下面：日志 | 调用记录">诊断</button>
   </nav>
   <div class="tools">
     <span id="ver" title="版本"><span class="ring"></span><span class="vdot"></span><span class="vtxt">v?</span></span>
@@ -536,8 +535,7 @@
   </section>
   <section class="tab" id="tab-status">
     <div class="cards">
-      <div class="card w4"><h3>Hub</h3><div id="relay" class="mono">…</div><div class="hint" style="margin-top:6px;overflow-wrap:anywhere">配置文件：<code id="cfgpath"></code></div><div class="subh">主动通知</div><div id="notify" class="mono">…</div></div>
-      <div class="card w8"><h3>渠道与会话</h3><table id="channels"><thead><tr><th>id</th><th>状态</th><th>详情</th><th>since</th></tr></thead><tbody></tbody></table><div class="subh">会话 → 任务<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">每个飞书 chat_id / 钉钉 conversationId 各绑一个任务，IM 里 <code>/use</code> 切换；没记过的走默认任务</span></div><table id="bindings"><thead><tr><th>chatKey</th><th>site</th><th>task</th></tr></thead><tbody></tbody></table><div class="hint" id="seen"></div></div>
+      <div class="card w12"><h3>Hub</h3><div id="relay" class="mono">…</div><div class="hint" style="margin-top:6px;overflow-wrap:anywhere">配置文件：<code id="cfgpath"></code></div></div>
       <div class="card w12"><h3>标签页<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">Hub 管着的站点标签页 + 浏览器里 relay 看得到的其他标签页（可远程关闭）</span></h3><table id="tabs"><thead><tr><th>标签页</th><th>Edge 标签组</th><th>选项</th><th>地址</th><th></th></tr></thead><tbody></tbody></table></div>
     </div>
     <div class="diag">
@@ -563,7 +561,6 @@
           <button class="icon" id="goHome" title="返回会话概览"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9H3zM9 20v-7h6v7"/></svg></button>
           <b id="taskTitle">会话概览</b>
           <span class="hint" id="taskUrl"></span>
-          <span class="hint" id="taskIm"></span>
           <button class="icon" id="collapseToggle" type="button" aria-label="启用长消息折叠" aria-pressed="false" title="长消息折叠：关闭（默认展开）"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h12M4 13h9M4 17h7M16 14l4 3-4 3"/></svg></button>
           <select id="bwSel" aria-label="内容宽度" class="icon" title="对话内容最大宽度（仅桌面）"><option value="520">520 px</option><option value="640">640 px</option><option value="760">760 px</option><option value="960">960 px</option></select>
         </div>
@@ -595,12 +592,10 @@
   </section>
   <section class="tab" id="tab-config">
     <div class="card">
-      <h3>config.yaml（密钥保存后显示为掩码 ********xxxx；掩码或留空 = 保留原值）</h3>
+      <h3>config.yaml</h3>
       <div class="form" id="cfgform"></div>
       <div style="margin-top:12px;display:flex;gap:8px;align-items:center">
         <button class="act" id="saveBtn">保存</button>
-        <button class="ghost" id="saveReloadBtn">保存并重载渠道</button>
-        <button class="ghost" id="reloadBtn">仅重载渠道</button>
         <span class="hint" id="cfgmsg"></span>
       </div>
       <details style="margin-top:10px"><summary class="hint">原始 YAML（只读）</summary><pre id="rawyaml" class="mono" style="white-space:pre-wrap"></pre></details>
@@ -737,13 +732,15 @@
     const mk = (id, label, icon, cls) => { const b = document.createElement('button'); b.className = 'ntab' + (cls ? ' ' + cls : ''); b.role = 'tab'; b.dataset.node = id; b.setAttribute('aria-selected', String(nodeSel === id)); b.innerHTML = '<span class="nico">' + icon + '</span><span class="nl">' + esc(label) + '</span><span class="cnt">' + countOf(id) + '</span>'; b.onclick = () => setNodeSel(id); b.title = id === 'local' ? '本机的站点' : '已配对的 bridge ' + label; return b; };
     bar.replaceChildren(mk('local', fedInfo?.node?.name || '本机', ICON_LOCAL, ''));
     for (const p of peers()) {
-      const offline = (taskLists['@' + p.node]?.error || '').includes('离线');
-      const el = mk(p.node, p.name, ICON_REMOTE, 'remote' + (offline ? ' off' : '')); bar.appendChild(el);
+      const r = status?.remote?.[p.node];
+      const offline = r ? !r.online : (taskLists['@' + p.node]?.error || '').includes('离线');
+      const el = mk(p.node, p.name, ICON_REMOTE, 'remote' + (offline ? ' off' : ''));
+      if (offline) el.title += '（离线' + (r?.error ? '：' + r.error : '') + '）';
+      bar.appendChild(el);
     }
     const add = document.createElement('button'); add.className = 'ntab addnode'; add.title = '接入其他 bridge'; add.setAttribute('aria-label', '接入其他 bridge'); add.innerHTML = '<span class="nico">' + ICON_ADD + '</span>'; add.onclick = () => document.querySelector('nav button[data-tab="peers"]').click(); bar.appendChild(add);
     const rf = $('#refreshTasks'); if (rf) bar.appendChild(rf);
   }
-  let lastBindingsKey = '';
   let lastCurrentKey = '';
   const currentName = (site) => { const c = status?.current?.[site]; return c && c.name ? c.name : ''; };
   // ---- tasks (site-centric navigation) ----
@@ -782,13 +779,22 @@
   const allSiteKeys = () => { const ks = Object.keys(taskLists || {}); for (const k of ['hark', 'muse']) if (!ks.includes(k)) ks.push(k); return ks.sort(siteOrder); };
   const siteKeys = () => allSiteKeys().filter(onNode);
   const chatKeyOf = (t) => `web:${t.site}:${t.name}`;
-  const imBindingsOf = (t) => (status?.bindings || []).filter((b) => b.binding.site === t.site && b.binding.task.name === t.name && !b.chatKey.startsWith('web:')).map((b) => b.chatKey);
+  // Remote peer state from status.remote[<nodeId>]: online peers' qualified site keys are merged into the
+  // top-level activity/authRequired/lastPing/blocked/caps/current maps by the hub.
+  const peerOffline = (site) => { const n = nodeOf(site); const r = n ? status?.remote?.[n] : null; return !!r && !r.online; };
   // ---- agent state (status bar + site group headers), derived from the 2 s /api/status poll ----
   // Priority: offline > needs-login > quota-blocked > awaiting decision > busy > idle.
-  // Remote (peer) sites have no local activity/auth/ping data: report offline-unknown as idle-neutral.
+  // Remote (peer) sites read the merged top-level maps like local ones; their offline state is the
+  // peer's (status.remote[node].online), never the local relay's — a local relay drop must not mark
+  // a reachable peer's sites offline, and vice versa.
   function agentStateOf(site) {
     const act = status?.activity?.[site];
-    if (!status || !status.relay?.connected) return { kind: 'offline', label: '页面离线', short: '离线' };
+    if (!status) return { kind: 'offline', label: '页面离线', short: '离线' };
+    const node = nodeOf(site);
+    if (node) {
+      const r = status.remote?.[node];
+      if (r && !r.online) return { kind: 'offline', label: '节点离线' + (r.error ? '：' + r.error : ''), short: '节点离线' };
+    } else if (!status.relay?.connected) return { kind: 'offline', label: '页面离线', short: '离线' };
     if (status.authRequired?.[site]) return { kind: 'auth', label: '需重新登录', short: '需登录' };
     const blocked = act?.blocked || status.blocked?.[site];
     if (blocked) return { kind: 'blocked', label: '额度受限：' + blocked, short: '无额度' };
@@ -833,7 +839,9 @@
     const pingTxt = ping ? '心跳 ' + ago(Math.max(0, Date.now() / 1000 - ping)) + '前' : '心跳 —';
     const cur = status?.current?.[site]?.name || selected.name;
     paintStop(site, a.kind);
-    setText(meta, [relayTxt, pingTxt, cur].filter(Boolean).join(' · '));
+    const node = nodeOf(site);
+    const connTxt = node ? peerName(node) + (peerOffline(site) ? ' 离线' : ' 在线') : relayTxt;
+    setText(meta, [connTxt, pingTxt, cur].filter(Boolean).join(' · '));
     meta.title = meta.textContent;
   }
 
@@ -976,7 +984,7 @@
       const act = status?.activity?.[site];
       const blocked = status?.blocked?.[site] || act?.blocked;
       const active = current && (current.url && task.url ? current.url === task.url : current.name === task.name);
-      const [state,label] = blocked ? ['off','无法发送'] : !active ? ['', '打开'] :
+      const [state,label] = peerOffline(site) ? ['off','节点离线'] : blocked ? ['off','无法发送'] : !active ? ['', '打开'] :
         act?.awaiting ? ['await', act.awaiting === 'choice' ? '待选择' : '待授权'] :
         act?.busy ? ['busy','回复中'] : act ? ['idle','空闲'] : ['', '打开'];
       const button = document.createElement('button');
@@ -1020,12 +1028,11 @@
         const state = !act ? 'idle' : act.blocked ? 'off' : act.awaiting ? 'await' : act.busy ? 'busy' : 'idle';
         const stateTitle = { idle: '页面正在显示这个任务（空闲）', busy: act?.text || '正在回复', await: act?.awaiting === 'choice' ? '等待你的选择' : '请求授权', off: '无法发送：' + (act?.blocked || '') }[state];
         if (cur) d.title = stateTitle;
-        const ims = imBindingsOf({ site, name: task.name });
         const caps = (status?.caps || {})[site] || {};
         const canAny = task.kind !== 'main' && (caps.rename || caps.archive || caps.del);
         const ord = /^(.*) #(\d+)$/.exec(task.name);
         const shown = ord ? `${ord[1]} (${ord[2]})` : task.name;
-        d.innerHTML = `<span class="st ${state}"></span><span class="n" title="${esc(task.name)}">${esc(shown)}</span><span class="tags">${ims.map((k) => `<span class="tag im" title="IM 会话 ${esc(k)}">${esc(k.length > 14 ? k.slice(0, 12) + '…' : k)}</span>`).join('')}</span>`;
+        d.innerHTML = `<span class="st ${state}"></span><span class="n" title="${esc(task.name)}">${esc(shown)}</span>`;
         d.onclick = () => selectTask({ site, name: task.name, url: task.url });
         d.tabIndex = 0;
         d.onkeydown = (e) => { if (e.target === d && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); d.click(); } };
@@ -1144,7 +1151,7 @@
 
   // ---- transcript ----
   const convEl = $('#conv');
-  const txKey = (t) => `agent_bridge_tx10_${t.site}_${t.name}`; // v10: messages carry kind/title (document cards); v9 caches lack them and would render cards as plain documents until refreshed. v9: 64-bit id hashes (v8 was 32-bit), older caches never overlap -> the merge would double every message
+  const txKey = (t) => `agent_bridge_tx11_${t.site}_${t.name}`; // v11: messages carry reactions/replyTo and kind 'widget'; v10 caches lack them and would render those messages plain until refreshed. v10: kind/title (document cards). v9: 64-bit id hashes (v8 was 32-bit), older caches never overlap -> the merge would double every message
   let tx = { messages: [], hasMoreOlder: true, showing: true, loading: false, stick: true };
   // Last message id seen per chat (persisted): returning to a chat draws an unread divider after it.
   const seenMap = (() => { try { const v = JSON.parse(localStorage.getItem('agent_bridge_seen') || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } })();
@@ -1174,7 +1181,7 @@
   const cachePut = (t) => localStorage.setItem(txKey(t), JSON.stringify({ messages: tx.messages.slice(-300), hasMoreOlder: tx.hasMoreOlder, at: Date.now() }));
   const cacheGet = (t) => { try { return JSON.parse(localStorage.getItem(txKey(t)) || 'null'); } catch { return null; } };
   // One-time: forget transcripts cached under an older id scheme (see txKey).
-  if (!localStorage.getItem('agent_bridge_tx10_purged')) { Object.keys(localStorage).filter((k) => /^agent_bridge_tx[0-9]_/.test(k)).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('agent_bridge_tx10_purged', '1'); }
+  if (!localStorage.getItem('agent_bridge_tx11_purged')) { Object.keys(localStorage).filter((k) => /^agent_bridge_tx(?:[0-9]|10)_/.test(k)).forEach((k) => localStorage.removeItem(k)); localStorage.setItem('agent_bridge_tx11_purged', '1'); }
   function renderTx() {
     if (!selected) return;
     const t = selected;
@@ -1182,11 +1189,10 @@
     $('#taskTitle').title = t.name;
     $('#taskUrl').textContent = siteName(t.site);
     $('#taskUrl').title = tx.url || '';
-    $('#taskIm').textContent = imBindingsOf(t).length ? 'IM：' + imBindingsOf(t).join(', ') : '';
     // Same messages, same flags => keep the DOM (and the user's selection); only the live typing label may move.
     const aw = tx.showing ? awaiting.get(chatKeyOf(t)) : null;
     const typing = showTyping(aw);
-    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', tx.unreadAfter || '', typing, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval, m.kind, m.title])]);
+    const key = JSON.stringify([collapseEnabled, selected?.site || '', tx.showing, tx.opening, tx.hasMoreOlder, tx.loading, tx.activity?.blocked || '', tx.unreadAfter || '', typing, aw ? aw.steps : null, [...decided], tx.messages.map((m) => [m.id, m.time, m.date, m.html, m.text, m.attachments, m.approval, m.kind, m.title, m.reactions, m.replyTo])]);
     if (tx.__key === key) {
       const lv = convEl.querySelector('.typing .live');
       if (lv) lv.textContent = tx.activity && tx.activity.text ? tx.activity.text : (tx.activity && tx.activity.busy ? '正在输入' : '等待回复…');
@@ -1224,7 +1230,7 @@
         const u = document.createElement('div'); u.className = 'unreadsep'; u.textContent = '以下为新消息'; col.appendChild(u);
       }
       { const ck = t.site + '\n' + t.name + '\n' + m.id;
-        const sig = JSON.stringify([collapseEnabled, m.role, m.html, m.text, m.attachments, m.approval, m.kind, m.title, m.approval ? decided.has(m.approval.messageId) : false]);
+        const sig = JSON.stringify([collapseEnabled, m.role, m.html, m.text, m.attachments, m.approval, m.kind, m.title, m.reactions, m.replyTo, m.approval ? decided.has(m.approval.messageId) : false]);
         const hit = msgDomCache.get(ck);
         const el = hit && hit.sig === sig ? hit.el : renderMsg(m);
         usedDom.set(ck, { sig, el }); col.appendChild(el); }
@@ -1282,7 +1288,18 @@
   }
   function renderMsg(m) {
     const d = document.createElement('div'); d.className = 'row ' + (m.role === 'user' ? 'me' : 'them'); d.dataset.id = m.id;
-    if (m.kind === 'card' && m.role !== 'user') {
+    if (m.replyTo) { const q = document.createElement('div'); q.className = 'replyto'; q.textContent = m.replyTo; q.title = '引用：' + m.replyTo; d.appendChild(q); }
+    if (m.kind === 'widget') {
+      // Non-text card (widget/letter/space…) the console cannot render inline: placeholder with its
+      // title + summary; text often just repeats the title, so show it only when it adds something.
+      const card = document.createElement('div'); card.className = 'widgetcard';
+      const title = (m.title || '').trim() || '小组件';
+      const t = document.createElement('div'); t.className = 'wt'; t.textContent = title; card.appendChild(t);
+      const summary = (m.text || '').trim();
+      if (summary && summary !== title) { const sm = document.createElement('div'); sm.className = 'ws'; sm.textContent = summary; card.appendChild(sm); }
+      const h = document.createElement('div'); h.className = 'wh'; h.textContent = '交互式内容无法在此显示，请在原页面查看'; card.appendChild(h);
+      d.appendChild(card);
+    } else if (m.kind === 'card' && m.role !== 'user') {
       d.appendChild(renderCard(m));
     } else if (m.html && m.html.trim()) {
       const b = document.createElement('div'); b.className = 'bubble md';
@@ -1291,14 +1308,20 @@
       if (collapseEnabled && m.text && m.text.length > 900) collapse(b, m.text, m.id, body);
     } else if ((m.text && m.text.trim()) || !m.attachments?.length) { const b = document.createElement('div'); b.className = 'bubble'; b.textContent = m.text || ''; d.appendChild(b); if (collapseEnabled && m.text && m.text.length > 900) collapse(b, m.text, m.id); }
     if (m.approval && m.approval.options?.length) { d.appendChild(renderApproval(m)); }
-    if (m.attachments?.length) { const box = document.createElement('div'); box.className = 'atts'; box.style.display = 'flex'; box.style.flexWrap = 'wrap'; box.style.justifyContent = m.role === 'user' ? 'flex-end' : 'flex-start'; for (const a of m.attachments) box.appendChild(renderAttachment(a)); if (m.role === 'user') d.insertBefore(box, d.firstChild); else d.appendChild(box); }
-    if ((m.text || '').trim()) {
+    if (m.attachments?.length) { const box = document.createElement('div'); box.className = 'atts'; box.style.display = 'flex'; box.style.flexWrap = 'wrap'; box.style.justifyContent = m.role === 'user' ? 'flex-end' : 'flex-start'; for (const a of m.attachments) box.appendChild(renderAttachment(a)); if (m.role === 'user') d.insertBefore(box, d.querySelector('.replyto')?.nextSibling || d.firstChild); else d.appendChild(box); }
+    if (m.reactions?.length) {
+      const box = document.createElement('div'); box.className = 'reactions';
+      for (const r of m.reactions) { const b = document.createElement('span'); b.className = 'reaction'; b.textContent = r; box.appendChild(b); }
+      d.appendChild(box);
+    }
+    const actText = (m.text || '').trim() ? m.text : (m.title || '');
+    if (actText.trim()) {
       const acts = document.createElement('div'); acts.className = 'msgacts';
       const cp = document.createElement('button'); cp.type = 'button'; cp.textContent = '复制'; cp.title = '复制这条消息';
-      cp.onclick = async () => { const ok = await copyText(m.text); cp.textContent = ok ? '已复制' : '复制失败'; setTimeout(() => { cp.textContent = '复制'; }, 1400); };
-      const qt = document.createElement('button'); qt.type = 'button'; qt.textContent = '引用'; qt.title = '引用回复（填入输入框）';
+      cp.onclick = async () => { const ok = await copyText(actText); cp.textContent = ok ? '已复制' : '复制失败'; setTimeout(() => { cp.textContent = '复制'; }, 1400); };
+      const qt = document.createElement('button'); qt.type = 'button'; qt.textContent = '引用'; qt.title = '引用回复（文本引用降级：以 > 摘要填入输入框，非原页面原生引用）';
       qt.onclick = () => {
-        const src = m.text.length > 800 ? m.text.slice(0, 800) + '…' : m.text;
+        const src = actText.length > 800 ? actText.slice(0, 800) + '…' : actText;
         const quoted = src.split('\n').map((l) => '> ' + l).join('\n');
         outText.value = (outText.value.trim() ? outText.value.replace(/\s+$/, '') + '\n\n' : '') + quoted + '\n\n';
         updateComposer(); outText.focus(); outText.setSelectionRange(outText.value.length, outText.value.length);
@@ -1456,7 +1479,7 @@
     document.body.classList.remove('show-tx');
     $('.col.tx').classList.add('home');
     $('#taskTitle').textContent = '会话概览'; $('#taskTitle').title = '';
-    $('#taskUrl').textContent = $('#taskUrl').title = $('#taskIm').textContent = '';
+    $('#taskUrl').textContent = $('#taskUrl').title = '';
     renderAgentBar();
     renderChatTabs();
     renderTasks();
@@ -1476,7 +1499,7 @@
       // No messages held for this task yet (new cache): the hub must not answer "unchanged" with an empty list.
       const r = await api('POST', '/api/session/open', { ...t, full: !myTx.messages.length });
       if (selected === me && tx === myTx && r && !r.superseded && r.showing && Array.isArray(r.messages) && !r.unchanged) {
-        mergeTx(r.messages); myTx.showing = true; myTx.url = r.url || myTx.url; myTx.activity = r.activity || null; myTx.hasMoreOlder = myTx.hasMoreOlder || r.hasMoreOlder; cachePut(me);
+        mergeTx(r.messages); myTx.showing = true; myTx.url = r.url || myTx.url; myTx.activity = r.activity || null; myTx.hasMoreOlder = r.hasMoreOlder; cachePut(me);
       }
     } catch (e) { if (selected === me) toast(e.message); }
     if (selected !== me || tx !== myTx) return;
@@ -1494,7 +1517,7 @@
       tx.showing = r.showing; tx.url = r.url || tx.url;
       tx.activity = r.showing ? r.activity || null : null;
       if (r.unchanged) { clearAwaited(me, myTx); renderTx(); return; }
-      if (r.showing) { mergeTx(r.messages); tx.hasMoreOlder = tx.hasMoreOlder || r.hasMoreOlder; cachePut(me); }
+      if (r.showing) { const before = tx.messages.length; mergeTx(r.messages); if (tx.messages.length > before) tx.hasMoreOlder = r.hasMoreOlder; cachePut(me); }
       { const aw = awaiting.get(chatKeyOf(me)); const step = tx.activity && tx.activity.text; if (aw && step && aw.steps[aw.steps.length - 1] !== step) { aw.steps.push(step); if (aw.steps.length > 8) aw.steps.shift(); } }
       clearAwaited(me, myTx);
       renderTx();
@@ -1767,24 +1790,12 @@
       setText($('#cfgpath'), s.configPath);
       const r = s.relay || {};
       setHtml($('#relay'), esc(`${r.connected ? '已连接' : '未连接'} · ${r.relay?.endpoint ?? '-'} · 扩展 ${r.extension?.version ?? '-'} · 浏览器 ${r.extension?.browserConnected ? (r.extension.browsers || []).map((b) => (typeof b === 'string' ? b : b.id || b.name || JSON.stringify(b))).join(', ') : '-'}`) + (r.error ? `<div style="color:var(--err)">${esc(r.error)}</div>` : ''));
-      setHtml($('#channels tbody'), (s.channels || []).map((c) => `<tr><td>${esc(c.id)}</td><td><span class="pill ${esc(c.state)}">${esc(c.state)}</span></td><td class="mono">${esc(c.detail || '')}</td><td>${c.since ? hm(c.since) : ''}</td></tr>`).join('') || '<tr><td colspan=4 class="hint">尚无启用的渠道（在「配置」页填好飞书 / 钉钉凭据并重载后出现）</td></tr>');
       const tbs = Array.isArray(s.tabs) ? s.tabs : [];
       { const siteIds = new Set((s.sites || []).map((x) => x.tab)); const optLabel = (t) => [t.keepVisible ? '常显' : '', t.keepOpen ? '常开' : '', t.lent ? '借出中' : ''].filter(Boolean).join(' · ') || '—';
         const tabsChanged = setHtml($('#tabs tbody'), tbs.map((t) => { const id = String(t.id || t.tab || ''); const site = siteIds.has(id); const isConsole = String(t.url || '').startsWith(location.origin);
           return `<tr class="${site ? 'site' : ''}"><td class="mono">${site ? '<span class="tag im" title="Hub 管理的站点标签页">站点</span> ' : ''}${esc(id)}</td><td class="mono">${esc(t.group || '—')}</td><td class="hint">${esc(optLabel(t))}</td><td class="mono url">${esc(String(t.url || '').replace(/^https?:\/\//, '').slice(0, 80))}${isConsole ? ' <span class="tag">控制台</span>' : ''}</td><td>${site ? '' : `<button class="ghost sm" data-close="${esc(id)}" title="在浏览器里关闭这个标签页">关闭</button>`}</td></tr>`; }).join('') || `<tr><td colspan=5 class="hint">${esc(s.tabs?.error || '无')}</td></tr>`);
         if (tabsChanged) for (const b of document.querySelectorAll('#tabs button[data-close]')) b.onclick = async () => { b.disabled = true; try { await api('POST', '/api/tabs/close', { tab: Number(b.dataset.close) }); b.textContent = '已关闭'; loadStatus(); } catch (e) { b.disabled = false; b.textContent = '失败：' + e.message; } }; }
-      setHtml($('#bindings tbody'), (s.bindings || []).map((b) => `<tr><td class="mono">${esc(b.chatKey)}</td><td>${esc(b.binding.site)}</td><td>${esc(b.binding.task.name)}</td></tr>`).join('') || '<tr><td colspan=3 class="hint">尚无显式绑定</td></tr>');
-      setText($('#seen'), '默认任务：' + (s.defaultTask?.site || 'hark') + ':' + (s.defaultTask?.name || 'Main chat'));
-      { const n = s.notify; const sites = (n && n.sites) || {}; const el = $('#notify');
-        // Structure only when it changed; the relative "上次" times tick in place.
-        const nkey = JSON.stringify([!n, n && n.enabled, n && n.pollMs, Object.keys(sites).map((k) => [k, sites[k].taskId, sites[k].lastNotice])]);
-        if (el.__key !== nkey) { el.__key = nkey;
-          el.innerHTML = !n ? '<span class="hint">未启用</span>' : '<div class="hint">' + (n.enabled ? '空闲时每 ' + Math.round(n.pollMs / 1000) + 's 看一眼当前对话' : '已关闭') + '</div>' + Object.keys(sites).map((k) => '<div data-site="' + esc(k) + '">' + esc(k) + '：' + esc(sites[k].taskId || '（未观察）') + ' · 上次 <span class="rel"></span>' + (sites[k].lastNotice ? '<br>　' + esc(sites[k].lastNotice) : '') + '</div>').join(''); }
-        for (const k of Object.keys(sites)) { const rel = el.querySelector('[data-site="' + esc(k) + '"] .rel'); if (rel) rel.dataset.rel = sites[k].lastPollAt ? String(Date.parse(sites[k].lastPollAt)) : ''; } }
-      // IM tags on task rows come from status.bindings: re-render the sidebar only when they changed.
-      const bkey = JSON.stringify(s.bindings || []);
-      if (bkey !== lastBindingsKey) { lastBindingsKey = bkey; renderTasks(); if (selected) $('#taskIm').textContent = imBindingsOf(selected).length ? 'IM：' + imBindingsOf(selected).join(', ') : ''; }
-      const ckey = JSON.stringify([s.sites, s.current || {}, s.blocked || {}, s.activity || {}, s.authRequired || {}, !!s.relay?.connected]);
+      const ckey = JSON.stringify([s.sites, s.current || {}, s.blocked || {}, s.activity || {}, s.authRequired || {}, s.caps || {}, Object.entries(s.remote || {}).map(([k, v]) => [k, !!v.online]), !!s.relay?.connected]);
       if (ckey !== lastCurrentKey) { lastCurrentKey = ckey; renderTasks(); }
     } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; status = null; renderAgentBar(); renderChatTabs(); }
   }
@@ -1817,7 +1828,6 @@
   $('#ver').onclick = () => { if (versionInfo?.newer) installUpdate(); else checkVersion(); };
   $('#updateNow').onclick = installUpdate;
   setInterval(() => { if (document.visibilityState === 'visible') checkVersion(); }, 6 * 3600 * 1000);
-  setInterval(() => { for (const el of document.querySelectorAll('#notify .rel')) el.textContent = el.dataset.rel ? ago(Math.max(0, (Date.now() - Number(el.dataset.rel)) / 1000)) + '前' : '-'; }, 1000);
   $('#uptime').onclick = () => document.querySelector('nav button[data-tab="status"]').click();
 
   // ---- SSE: logs, traces (top tabs), live replies for the selected task ----
@@ -1892,21 +1902,10 @@
 
   // ---- config ----
   const FIELDS = [
-    ['defaultTask.site', '默认站点', 'select', siteKeys()],
-    ['defaultTask.name', '默认任务名', 'text'],
     ['tracker.pollMs', '轮询间隔 ms', 'number'],
     ['tracker.quietPolls', '完成判定静默次数', 'number'],
     ['tracker.timeoutMs', '最长等待 ms', 'number'],
     ['web.port', '控制台端口', 'number'],
-    ['channels.console.enabled', '启用控制台(CLI)通道', 'checkbox'],
-    ['channels.feishu.enabled', '启用飞书', 'checkbox'],
-    ['channels.feishu.appId', '飞书 App ID', 'text'],
-    ['channels.feishu.appSecret', '飞书 App Secret', 'password'],
-    ['channels.feishu.allow', '飞书白名单（逗号分隔）', 'text'],
-    ['channels.dingtalk.enabled', '启用钉钉', 'checkbox'],
-    ['channels.dingtalk.clientId', '钉钉 AppKey', 'text'],
-    ['channels.dingtalk.clientSecret', '钉钉 AppSecret', 'password'],
-    ['channels.dingtalk.allow', '钉钉白名单（逗号分隔）', 'text'],
   ];
   let cfg = null;
   const get = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
@@ -1923,15 +1922,13 @@
       i.value = type === 'password' ? (v ? '********' + String(v).slice(-4) : '') : (Array.isArray(v) ? v.join(', ') : (v ?? ''));
       f.append(l, i);
     }
-    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = '提示：飞书/钉钉密钥也可以不改这里，用环境变量 FEISHU_APP_ID / FEISHU_APP_SECRET / DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET。保存会写回 config.yaml 并保留未修改的其它字段。';
+    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = '保存会写回 config.yaml 并保留未修改的其它字段。';
     f.appendChild(note);
   }
   function collect() { const next = JSON.parse(JSON.stringify(cfg)); for (const [path, , type] of FIELDS) { const el = document.getElementById('f_' + path); if (!el) continue; let v; if (type === 'checkbox') v = el.checked; else if (type === 'number') v = Number(el.value); else if (path.endsWith('.allow')) v = el.value.split(/[,，]\s*/).filter(Boolean); else v = el.value; set(next, path, v); } return next; }
   async function loadConfig() { try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
-  async function save(reload) { try { const next = collect(); const r = await api('PUT', '/api/config', next); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = '已保存到 ' + r.path; if (reload) { const rr = await api('POST', '/api/channels/reload'); $('#cfgmsg').textContent += ' · 渠道已重载：' + rr.channels.map((c) => c.id + '(' + c.state + ')').join(', '); } loadStatus(); } catch (e) { $('#cfgmsg').textContent = '保存失败：' + e.message; } }
-  $('#saveBtn').onclick = () => save(false);
-  $('#saveReloadBtn').onclick = () => save(true);
-  $('#reloadBtn').onclick = async () => { try { const rr = await api('POST', '/api/channels/reload'); $('#cfgmsg').textContent = '渠道已重载：' + rr.channels.map((c) => c.id + '(' + c.state + ')').join(', '); loadStatus(); } catch (e) { $('#cfgmsg').textContent = '重载失败：' + e.message; } };
+  async function save() { try { const next = collect(); const r = await api('PUT', '/api/config', next); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = '已保存到 ' + r.path; loadStatus(); } catch (e) { $('#cfgmsg').textContent = '保存失败：' + e.message; } }
+  $('#saveBtn').onclick = () => save();
   loadConfig();
 })();
 </script>

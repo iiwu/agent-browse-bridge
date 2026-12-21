@@ -1,5 +1,7 @@
 # agent-bridge
 
+> **归档说明**：本文是历史记录归档，混有 Node 版时期、已退役或未移植功能（MCP、飞书/钉钉、Firefox 等）的实现细节与实测笔记，仅供追溯。当前功能状态以 [README.md](../README.md) 和代码为准；本文与 README/代码冲突时，以 README/代码为准。agent 接入用法见 [skills/agent-bridge/SKILL.md](../skills/agent-bridge/SKILL.md)。
+
 无模型的本地 Hub：通过 Browse 扩展遥控你自己浏览器里已登录的 **hark.com / muse.ai**，以「站点任务」为中心收发消息、读转录、改名/归档/删除，提供 Web 控制台。
 
 **一个 2.4 MB 的 `agent-bridge.exe`，两个角色**：不带参数 = supervisor（单实例、健康检查、挂了重启、**自动更新**）；`--hub` = hub 本体。Rust 实现，运行时不需要 Node（Node 只在 CI 里做 JS 语法检查）。仓库里已没有 Node hub 的源码；下文若提到 `src/*.ts`，那是 Node 版时期的历史记录。

@@ -1,18 +1,19 @@
 # agent-bridge 配置样例（Rust hub）。复制为 config.yaml 放在 hub 根目录（exe / page / public 同级，
 # 或用环境变量 AGENT_BRIDGE_ROOT 指到该目录）后按需修改；没有 ~/.config 之类的备用位置。
-# 密钥不要提交到仓库。标「未移植」的段落 Rust hub 只解析不生效，是给将来移植留的形状（见 README 功能状态表）。
+# 密钥不要提交到仓库。这里只列真正生效的字段；旧 config 里的死配置段（channels / notify / browsers /
+# defaultTask / web.enabled，飞书 / 钉钉等 IM 通道与主动通知未移植）留着不会报错，但启动时会 log 警告
+# 「未移植/不生效」，可直接删掉。
 
 relay: http://127.0.0.1:19988        # OpenCode Browse relay（默认 19988）
 # relayToken: <relay-token>          # 默认读 ~/.local/share/browse/relay-token
 group: hark-muse                     # Browse 标签页分组名
 # 无后缀站点所在的浏览器（不填 = relay 默认浏览器；双浏览器机器请显式写，如 edge）
 defaultBrowser: edge
+# 额外浏览器只需在 tabs 里写 站点@浏览器（如 muse@helium-this-computer），浏览器自己开着并配对扩展即可，
+# 没有单独的 browsers: 段。Firefox（BiDi 路线）已退役，只支持 Chromium 系浏览器 + Browse 扩展。
 tabs:
   hark: hark                         # 键 = 站点名（可带 @浏览器后缀，如 muse@helium-this-computer）；值目前不使用，relay 标签 id 是键的 slug
   muse: muse
-defaultTask:
-  site: hark                         # IM 新会话默认绑定（hark | muse）；IM 通道未移植，目前只在 /api/status 里回显
-  name: Main chat                    # Main chat 或某个任务名
 tracker:
   pollMs: 1000                       # 等待回复轮询间隔（1s 一轮 + quietPolls=2，完成判定约 2s 静默；eval 为本机 JS，不耗 agent 额度）
   quietPolls: 2                      # 连续 N 次"长度不变且未在生成"判定完成
@@ -20,45 +21,9 @@ tracker:
 heartbeatMinutes: 10                 # relay 30 分钟无调用会自停，定时 recover 保活
 preventSleep: true                   # ask 等待回复期间阻止 Windows 睡眠（不防息屏）；false=关闭
 heartbeatSeconds: 60                 # 页面心跳：每 N 秒对受管标签页做只读 eval 防浏览器休眠/丢弃页面（纯本机 JS，不消耗 agent 额度）；0=关闭
-web:
-  enabled: true                     # 内置控制台 http://127.0.0.1:3220/#token=…（仅本机）（enabled（（enabled 目前不生效：控制台总是启动）
-  host: 0.0.0.0                     # 127.0.0.1=仅本机；0.0.0.0=局域网可访问（需防火墙放入站 TCP 3220）
+web:                                 # 内置控制台 http://127.0.0.1:3220/#token=…（控制台总是启动，没有 enabled 开关）
+  host: 0.0.0.0                      # 127.0.0.1=仅本机；0.0.0.0=局域网可访问（需防火墙放入站 TCP 3220）
   port: 3220
   # MCP（POST /mcp）未移植：Rust hub 对它回 501。agent 接入目前用 POST /api/ask（Bearer 同 token）。
   # token: <固定 token>              # 不填则每次启动随机，打印在启动日志里；也可用环境变量 AGENT_BRIDGE_WEB_TOKEN
   # releaseToken: <github token>     # 私有仓库自更新用（repo 读权限）；也可用环境变量 AGENT_BRIDGE_RELEASE_TOKEN
-
-# IM 渠道：未移植（飞书 / 钉钉 / Runner / stdin REPL 在 Node 版里有，Rust hub 只解析这一段、不启动任何渠道，
-# /api/channels/reload 是空操作，FEISHU_* / DINGTALK_* 环境变量也不会被读）。保留形状供移植后直接生效。
-channels:
-  console:
-    enabled: true                    # 本地 CLI 通道（stdin REPL）：未移植
-  feishu:
-    enabled: false
-    appId: cli_xxx
-    appSecret: xxx
-    # encryptKey / verificationToken：事件订阅页有则填
-    allow: []                        # 为空=不限制；否则只响应这些 open_id / chat_id
-  runner:                           # Runner（本地 agent 驾驶舱）mission 作为渠道：跟指定 mission 的 feed，
-    enabled: false                  # 消息里带 @agent-bridge 即为命令（Runner 不允许开头的 @mention，写 "hey @agent-bridge /tasks"）
-    missions: []                    # 要跟随的 mission id（或唯一前缀）；回复和主动通知用 runner msg post 回 feed
-    allow: []                       # handle 白名单，空 = 该 mission 里所有人
-    # cli: C:\Users\<you>\AppData\Roaming\com.wycstudios.runner\bin\runner.exe   # 默认用 Runner 安装的 sidecar
-  dingtalk:
-    enabled: false
-    clientId: dingxxx                # AppKey
-    clientSecret: xxx                # AppSecret
-    robotCode: dingxxx
-    allow: []                        # staffId / conversationId 白名单
-
-# 主动通知：未移植（Rust hub 不轮询、不推送，/api/status 的 notify 恒为 null；这一段只被解析）。
-# Node 版行为：空闲时每 pollMs 看一眼当前对话，代理主动的回复 / 待选择 / 待审批推给控制台和绑定的 IM。
-notify:
-  enabled: true
-  pollMs: 20000
-
-# 额外浏览器：只需在 tabs 里写 站点@浏览器（如 muse@helium-this-computer）+ defaultBrowser，浏览器自己开着并配对扩展即可；
-# browsers: 段目前不被读取。Firefox（BiDi 路线）未移植 / 已退役，只支持 Chromium 系浏览器 + Browse 扩展。
-# browsers:
-#   helium-this-computer:
-#     connect: false

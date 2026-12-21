@@ -72,7 +72,9 @@ pub trait SiteAdapter: Send + Sync {
     }
     async fn read_transcript(&self) -> Result<Transcript>;
     /// Scroll the page's transcript to the top to trigger older-history loading, then wait for it.
-    async fn load_older(&self) -> Result<()>;
+    /// Resolves true when the row set actually changed (older rows arrived); false means the scroll
+    /// loaded nothing — the head of history is already in the DOM.
+    async fn load_older(&self) -> Result<bool>;
     async fn shows_task(&self, task: &Task) -> Result<bool>;
     /// `shows_task` when the current URL is already known (from `probe`): no extra page round trip.
     async fn shows_task_with(&self, _url: &str, task: &Task) -> Result<bool> { self.shows_task(task).await }
