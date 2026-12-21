@@ -55,6 +55,10 @@ pub struct WebCfg {
     /// GitHub token with repo read scope: lets the update check/download work on a private repository.
     #[serde(rename = "releaseToken")]
     pub release_token: Option<String>,
+    /// owner/repo for self-update releases (default o3ku/agent-browse-bridge). Fork installs set this
+    /// to the fork so the 6 h check + console update button follow the fork's releases.
+    #[serde(rename = "releaseRepo")]
+    pub release_repo: Option<String>,
 }
 
 impl Config {

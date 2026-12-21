@@ -24,6 +24,7 @@ heartbeatSeconds: 60                 # 页面心跳：每 N 秒对受管标签�
 web:                                 # 内置控制台 http://127.0.0.1:3220/#token=…（控制台总是启动，没有 enabled 开关）
   host: 0.0.0.0                      # 127.0.0.1=仅本机；0.0.0.0=局域网可访问（需防火墙放入站 TCP 3220）
   port: 3220
-  # MCP（POST /mcp）未移植：Rust hub 对它回 501。agent 接入目前用 POST /api/ask（Bearer 同 token）。
+  # MCP 入口 POST /mcp（Streamable HTTP，Bearer 同 token）；agent 接入也可用 POST /api/ask。
   # token: <固定 token>              # 不填则每次启动随机，打印在启动日志里；也可用环境变量 AGENT_BRIDGE_WEB_TOKEN
   # releaseToken: <github token>     # 私有仓库自更新用（repo 读权限）；也可用环境变量 AGENT_BRIDGE_RELEASE_TOKEN
+  # releaseRepo: owner/repo          # 自更新的 GitHub 仓库（默认 o3ku/agent-browse-bridge）；fork 安装填 fork，如 iiwu/agent-browse-bridge
