@@ -29,6 +29,9 @@ pub struct Updater {
     pub exe: PathBuf,
     /// GitHub token for a PRIVATE repo (releases/API answer 404 anonymously). Empty = public repo.
     pub token: parking_lot::Mutex<String>,
+    /// owner/repo whose GitHub Releases feed the update check. Default upstream; a fork build sets
+    /// web.releaseRepo (or AGENT_BRIDGE_RELEASE_REPO) so its installs update from the fork.
+    pub repo: parking_lot::Mutex<String>,
 }
 
 impl Updater {
@@ -41,7 +44,8 @@ impl Updater {
     }
     pub fn new() -> Arc<Self> {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-bridge.exe"));
-        Arc::new(Updater { state: parking_lot::Mutex::new(UpdateState::default()), exe, token: parking_lot::Mutex::new(std::env::var("AGENT_BRIDGE_RELEASE_TOKEN").unwrap_or_default()) })
+        Arc::new(Updater { state: parking_lot::Mutex::new(UpdateState::default()), exe, token: parking_lot::Mutex::new(std::env::var("AGENT_BRIDGE_RELEASE_TOKEN").unwrap_or_default()),
+            repo: parking_lot::Mutex::new(std::env::var("AGENT_BRIDGE_RELEASE_REPO").unwrap_or_else(|_| REPO.to_string())) })
     }
 
     pub fn snapshot(&self) -> Value {
@@ -57,8 +61,8 @@ impl Updater {
             "applied": self.apply_error(),
             "checkedAt": s.checked_at,
             "installing": s.installing,
-            "repo": format!("https://github.com/{REPO}"),
-            "releases": format!("https://github.com/{REPO}/releases"),
+            "repo": format!("https://github.com/{}", self.repo.lock()),
+            "releases": format!("https://github.com/{}/releases", self.repo.lock()),
         })
     }
 
@@ -85,7 +89,7 @@ impl Updater {
     async fn check_inner(&self) -> Result<Option<(String, String)>> {
         let client = reqwest_shim()?;
         let token = self.token.lock().clone();
-        let resp = get_authed(&client, &format!("https://api.github.com/repos/{REPO}/releases/latest"), &token, None).send().await.map_err(|e| anyhow!("github: {e}"))?;
+        let resp = get_authed(&client, &format!("https://api.github.com/repos/{}/releases/latest", self.repo.lock()), &token, None).send().await.map_err(|e| anyhow!("github: {e}"))?;
         if !resp.status().is_success() { bail!("github: HTTP {}", resp.status()); }
         let v: Value = resp.json().await.map_err(|e| anyhow!("github: {e}"))?;
         let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();

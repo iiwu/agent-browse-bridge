@@ -137,7 +137,8 @@ async fn run() -> Result<()> {
     }
     let updater = update::Updater::new();
     if updater.token.lock().is_empty() { if let Some(t) = cfg.web.as_ref().and_then(|w| w.release_token.as_ref()) { *updater.token.lock() = t.clone(); } }
-    (log)(format!("agent-bridge {} (latest release: github.com/{}/releases)", update::CURRENT, update::REPO));
+    if let Some(r) = cfg.web.as_ref().and_then(|w| w.release_repo.as_ref()).filter(|r| !r.trim().is_empty()) { *updater.repo.lock() = r.trim().to_string(); }
+    (log)(format!("agent-bridge {} (latest release: github.com/{}/releases)", update::CURRENT, updater.repo.lock()));
     {
         // Check for a newer release at startup (after 30 s, so the console is up first) and every 6 h.
         let u = updater.clone();
