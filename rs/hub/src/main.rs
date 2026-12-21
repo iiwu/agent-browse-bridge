@@ -109,6 +109,17 @@ async fn run() -> Result<()> {
     }
     let tracker = { let t = cfg.tracker(); types::TrackerOptions { poll_ms: t.poll_ms, quiet_polls: t.quiet_polls, timeout_ms: t.timeout_ms } };
     let hub = hub::Hub::new(adapters, tracker, bus.clone());
+    // One tab per (browser, site) from the start: close the leftovers of earlier runs (old ids after a config
+    // change, a browser restart, a 0x0 reopen) before the first request. The adapters' own prune (first
+    // ensure_ready) stays as the per-site fallback.
+    {
+        let keep: Vec<(String, Option<String>, &str)> = sites_out.iter().map(|(s, t, b)| (t.clone(), b.clone(), if types::family_of(s) == "hark" { "hark.com" } else { "muse.ai" })).collect();
+        let (b, g, l) = (browse.clone(), cfg.group().to_string(), log.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            for (tab, browser, host) in keep { match b.prune_duplicates(&tab, browser.as_deref(), host, &g).await { Ok(n) if n > 0 => l(format!("closed {n} duplicate tab(s) for {tab} in {}", browser.as_deref().unwrap_or("the browser"))), Err(e) => l(format!("prune {tab}: {e}")), _ => {} } }
+        });
+    }
     let updater = update::Updater::new();
     if updater.token.lock().is_empty() { if let Some(t) = cfg.web.as_ref().and_then(|w| w.release_token.as_ref()) { *updater.token.lock() = t.clone(); } }
     (log)(format!("agent-bridge {} (latest release: github.com/{}/releases)", update::CURRENT, update::REPO));

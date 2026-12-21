@@ -60,7 +60,8 @@
             const attachments = [];
             const seen = new Set();
             const push = (a) => { if (a.name && !seen.has(a.name)) { seen.add(a.name); attachments.push(a); } };
-            for (const a of el.querySelectorAll('a[href]')) { const h = a.getAttribute('href') || ''; if (/^https?:/.test(h)) push({ name: (a.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80) || h, kind: 'link', href: h }); }
+            // Links are NOT attachments: the bubble's sanitized html already has them as clickable <a>, exactly like
+            // muse shows them inline. Listing them again below the message (the old `kind: 'link'` row) was noise.
             // Agent file cards: [data-testid^=hatch-chat-file-card-<hex path>], name in a [title] span.
             for (const c of el.querySelectorAll('[data-testid^="hatch-chat-file-card-"]')) { const t = c.querySelector('[title]'); push({ name: t ? t.getAttribute('title') : (c.textContent || '').trim().slice(-40), kind: 'card' }); }
             // User upload cards: button[aria-label="<name>, <kind>"].

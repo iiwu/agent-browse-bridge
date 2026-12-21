@@ -42,7 +42,7 @@
             const ts = parseTs(tsEl);
             const attachments = [];
             for (const b of msgEl.querySelectorAll('button')) { const l = (b.getAttribute('aria-label') || b.textContent || '').trim(); const mm = /^Open preview for (.+)$/.exec(l); if (mm) attachments.push({ name: mm[1], kind: 'file' }); }
-            for (const a of msgEl.querySelectorAll('a[href]')) attachments.push({ name: (a.textContent || '').trim() || a.getAttribute('href'), kind: 'link', href: a.getAttribute('href') });
+            // Links stay in the message itself (see html below), as hark shows them; no separate link row.
             // Summary cards (artifact: title + markdown preview) carry no message-text; the preview is the message.
             // Summary cards (artifact: title + markdown preview) carry no message-text; the preview is the message.
             // Its rendered markdown is kept as sanitized HTML (whitelisted tags only) so the console can show it formatted.
@@ -117,7 +117,11 @@
             }
             const probe = textEl || msgEl.querySelector('button, a');
             const user = !approval && isUser(bubble || msgEl, probe);
-            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textEl || !summaryHtml ? undefined : summaryHtml, time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval });
+            // message-text is rendered markdown (P / A / CODE …): ship it as sanitized html so links are clickable in
+            // the console; text stays the plain-text rendering for notifications and the IM channels.
+            let textHtml;
+            if (textEl) { const tmp = document.createElement('div'); tmp.innerHTML = textEl.innerHTML; textHtml = sanitize(tmp); }
+            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textHtml || (textEl || !summaryHtml ? undefined : summaryHtml), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval });
           }
           return JSON.stringify({ messages: msgs });
         })()

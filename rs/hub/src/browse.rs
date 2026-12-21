@@ -113,7 +113,8 @@ impl Browse {
         // (`muse` in Edge, `muse-he` in Helium is the convention, but after a browser restart the relay resolves a bare
         // id to whichever browser claimed it first -> "relay error" on the other one). ensure_tab recorded the owner.
         let mut args = args;
-        if !tab.is_empty() && args.get("browser").is_none() {
+        // (navigate is the exception: the relay takes `browser` only when navigate opens a tab, i.e. without `tab`.)
+        if !tab.is_empty() && name != "navigate" && args.get("browser").is_none() {
             let known = self.tab_browser.lock().get(&tab).cloned();
             let b = match known { Some(b) => Some(b), None => self.default_browser_id().await };
             if let Some(b) = b { if let Some(o) = args.as_object_mut() { o.insert("browser".into(), Value::String(b)); } }
@@ -293,6 +294,29 @@ impl Browse {
 
     pub fn register_browser(&self, tab: &str, browser: Option<String>) {
         if let Some(b) = browser { self.tab_browser.lock().insert(tab.to_string(), b); }
+    }
+
+    /// One tab per (browser, site). The relay keeps every tab the hub ever opened (a browser restart loses the
+    /// ids, a config change renames them, a 0x0 reopen leaves the old one behind), so a browser accumulates
+    /// `muse`, `muse-he` and `muse-helium-this-computer` for the same muse.ai. Close the ones this hub does not use:
+    /// in our group, in the same browser, on a page of the same site (by host), with another id. The user's own
+    /// tabs (no group, or lent) are never touched. Called once per site before its ensure_tab.
+    pub async fn prune_duplicates(&self, keep_tab: &str, browser: Option<&str>, host: &str, group: &str) -> Result<usize> {
+        let list = self.call_inner("tabs", &json!({"action":"list"}), 20_000).await?;
+        let tabs = list.get("tabs").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+        let mut closed = 0usize;
+        for t in tabs {
+            let id = t.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let same_browser = match browser { Some(b) => t.get("browser").and_then(|x| x.as_str()) == Some(b), None => true };
+            let url = t.get("url").and_then(|x| x.as_str()).unwrap_or("");
+            let same_host = url.starts_with(&format!("https://{host}/")) || url.starts_with(&format!("http://{host}/")) || url == format!("https://{host}");
+            let ours = t.get("group").and_then(|g| g.as_str()) == Some(group) && !t.get("lent").and_then(|l| l.as_bool()).unwrap_or(false);
+            if ours && same_browser && same_host && id != keep_tab && !id.is_empty() {
+                let num = t.get("tab").and_then(|x| x.as_i64()).unwrap_or(0);
+                if num > 0 && self.call_inner("tabs", &json!({"action":"close","tab":num}), 15_000).await.is_ok() { closed += 1; }
+            }
+        }
+        Ok(closed)
     }
 
     pub async fn ensure_tab(&self, opts: TabOpts) -> Result<Value> {

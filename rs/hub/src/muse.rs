@@ -16,6 +16,7 @@ const HOME: &str = "https://muse.ai/";
 const PROBE: &str = "document.readyState + '|' + !!document.querySelector('[role=\"textbox\"], textarea, [contenteditable=\"true\"]')";
 
 pub struct MuseAdapter {
+    pruned: std::sync::atomic::AtomicBool,
     pub ctx: AdapterContext,
     thread_urls: Mutex<HashMap<String, String>>,
     ordinals: Mutex<HashMap<String, (String, usize)>>,
@@ -70,7 +71,7 @@ struct RawMsg {
 
 impl MuseAdapter {
     pub fn new(ctx: AdapterContext) -> Arc<dyn SiteAdapter> {
-        Arc::new(MuseAdapter { ctx, thread_urls: Mutex::new(HashMap::new()), ordinals: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()) })
+        Arc::new(MuseAdapter { ctx, pruned: std::sync::atomic::AtomicBool::new(false), thread_urls: Mutex::new(HashMap::new()), ordinals: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()) })
     }
     fn base(&self) -> Base<'_> {
         Base { ctx: &self.ctx, family: "muse" }
@@ -252,6 +253,12 @@ impl SiteAdapter for MuseAdapter {
 
     async fn ensure_ready(&self) -> Result<()> {
         let opts = self.tab_opts();
+        // One tab per (browser, site): the first ensure_tab of this process also closes the leftovers this hub no
+        // longer addresses (old ids from a config change, a browser restart, a 0x0 reopen). User tabs are untouched.
+        if !self.pruned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let n = self.ctx.browse.prune_duplicates(&self.ctx.tab_id, self.ctx.browser.as_deref(), "muse.ai", &self.ctx.group).await.unwrap_or(0);
+            if n > 0 { (self.ctx.log)(format!("{}: closed {n} duplicate tab(s) in {}", self.ctx.site, self.ctx.browser.as_deref().unwrap_or("the browser"))); }
+        }
         self.ctx.browse.ensure_tab(opts.clone()).await?;
         Self::require_layout(&self, &self.ctx, opts.clone()).await?;
         if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 45_000).await {

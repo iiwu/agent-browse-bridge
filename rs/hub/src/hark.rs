@@ -15,6 +15,7 @@ const CHAT: &str = "https://hark.com/chat";
 const PROBE: &str = "document.readyState + '|' + !!document.querySelector('[data-testid=\"chat-input\"]')";
 
 pub struct HarkAdapter {
+    pruned: std::sync::atomic::AtomicBool,
     pub ctx: AdapterContext,
     projects: Mutex<HashMap<String, String>>,
     baseline: Mutex<String>,
@@ -55,7 +56,7 @@ struct ActivityRaw {
 
 impl HarkAdapter {
     pub fn new(ctx: AdapterContext) -> Arc<dyn SiteAdapter> {
-        Arc::new(HarkAdapter { ctx, projects: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()) })
+        Arc::new(HarkAdapter { ctx, pruned: std::sync::atomic::AtomicBool::new(false), projects: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()) })
     }
     fn base(&self) -> Base<'_> { Base { ctx: &self.ctx, family: "hark" } }
     fn tab_opts(&self) -> crate::browse::TabOpts {
@@ -106,6 +107,12 @@ impl SiteAdapter for HarkAdapter {
 
     async fn ensure_ready(&self) -> Result<()> {
         let opts = self.tab_opts();
+        // One tab per (browser, site): the first ensure_tab of this process also closes the leftovers this hub no
+        // longer addresses (old ids from a config change, a browser restart, a 0x0 reopen). User tabs are untouched.
+        if !self.pruned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let n = self.ctx.browse.prune_duplicates(&self.ctx.tab_id, self.ctx.browser.as_deref(), "hark.com", &self.ctx.group).await.unwrap_or(0);
+            if n > 0 { (self.ctx.log)(format!("{}: closed {n} duplicate tab(s) in {}", self.ctx.site, self.ctx.browser.as_deref().unwrap_or("the browser"))); }
+        }
         self.ctx.browse.ensure_tab(opts.clone()).await?;
         Self::require_layout(&self, &self.ctx, opts.clone()).await?;
         // The SPA occasionally lands in a half-rendered state (no composer): one reload fixes it. A page that is
@@ -128,7 +135,11 @@ impl SiteAdapter for HarkAdapter {
     async fn activity(&self) -> Result<Activity> {
         let js = self.base().page("activity", &[])?;
         let raw = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
-        let a: ActivityRaw = serde_json::from_value(raw)?;
+        // activity.js returns JSON.stringify(...): the relay hands that back as a string (unlike an object literal,
+        // which comes back structured). read_transcript() always unparsed it; this one did not, so every caller that
+        // propagates the error (read()'s probe()) failed with "invalid type: string ... expected struct ActivityRaw"
+        // while the callers that unwrap_or_default() silently showed an idle page.
+        let a: ActivityRaw = serde_json::from_value(parse_json(raw))?;
         Ok(Activity { text: a.text, busy: a.busy, blocked: if a.blocked.is_empty() { None } else { Some(a.blocked) }, awaiting: if a.awaiting == "approval" || a.awaiting == "choice" { Some(a.awaiting) } else { None } })
     }
 
@@ -440,4 +451,10 @@ impl SiteAdapter for HarkAdapter {
     }
 
     fn caps(&self) -> Caps { Caps::default() }
+}
+
+/// Page scripts return `JSON.stringify(...)`: the relay hands that back as a string, an object literal comes back
+/// structured. Accept both.
+pub fn parse_json(raw: serde_json::Value) -> serde_json::Value {
+    raw.as_str().map(|s| serde_json::from_str(s).unwrap_or(serde_json::Value::Null)).unwrap_or(raw)
 }
