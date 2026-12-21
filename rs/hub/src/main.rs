@@ -90,7 +90,13 @@ async fn run() -> Result<()> {
     let mut sites_out = Vec::new();
     for (site, tab) in &cfg.tabs {
         let family = types::family_of(site);
-        let browser = types::browser_of(site).map(String::from);
+        // Browser id for the relay: a config suffix `helium-this-computer` means "browser helium on this machine";
+        // the relay names browsers `<name>-<COMPUTERNAME lowercase>` (helium-dell). Resolve it against the relay's
+        // own browser list, and fall back to that pattern. Sites without a suffix use the relay's default browser
+        // EXPLICITLY: two browsers may share a tab id (muse in Edge, muse-he in Helium) and a bare id resolves to
+        // whichever browser claimed it first — after a browser restart that is the wrong one ("relay error").
+        let browser = browse::config_browser_id(site);
+        browse.register_browser(tab, browser.clone());
         let ctx = AdapterContext { browse: browse.clone(), pages: pages.clone(), group: cfg.group().to_string(), browser: browser.clone(), site: site.clone(), tab_id: tab.clone(), log: log.clone() };
         let a: Arc<dyn SiteAdapter> = match family { "hark" => hark::HarkAdapter::new(ctx), _ => muse::MuseAdapter::new(ctx) };
         adapters.insert(site.clone(), a);

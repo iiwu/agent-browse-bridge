@@ -62,6 +62,7 @@ pub struct Browse {
     tab_chains: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
     tab_opts: Arc<Mutex<HashMap<String, TabOpts>>>,
     tab_browser: Arc<Mutex<HashMap<String, String>>>,
+    default_browser: Arc<Mutex<Option<String>>>,
     stuck_since: Arc<Mutex<HashMap<String, Instant>>>,
     starting: Arc<AsyncMutex<()>>,
     starting_at: Arc<Mutex<Option<Instant>>>,
@@ -90,6 +91,7 @@ impl Browse {
             tab_chains: Arc::default(),
             tab_opts: Arc::default(),
             tab_browser: Arc::default(),
+            default_browser: Arc::default(),
             stuck_since: Arc::default(),
             starting: Arc::default(),
             starting_at: Arc::default(),
@@ -107,6 +109,15 @@ impl Browse {
     pub async fn call(&self, name: &str, args: Value, timeout_ms: u64) -> Result<Value> {
         let t0 = Instant::now();
         let tab = args.get("tab").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        // Scope every tab call to the browser that owns the tab id. Two browsers may use the same tab id
+        // (`muse` in Edge, `muse-he` in Helium is the convention, but after a browser restart the relay resolves a bare
+        // id to whichever browser claimed it first -> "relay error" on the other one). ensure_tab recorded the owner.
+        let mut args = args;
+        if !tab.is_empty() && args.get("browser").is_none() {
+            let known = self.tab_browser.lock().get(&tab).cloned();
+            let b = match known { Some(b) => Some(b), None => self.default_browser_id().await };
+            if let Some(b) = b { if let Some(o) = args.as_object_mut() { o.insert("browser".into(), Value::String(b)); } }
+        }
         let chain = self.chain(&tab);
         let _permit = chain.lock().await;
         let r = self.call_retry(name, args.clone(), timeout_ms, t0, &tab).await;
@@ -269,6 +280,21 @@ impl Browse {
     }
 
     /// `tabs new` with the same id re-opens the tab if the user closed it; otherwise it is a no-op.
+    /// Record which browser owns a tab id (from config, at startup, before the relay is even up).
+    /// The relay's default browser id, looked up once (and again if it was not known yet, e.g. before the relay came up).
+    async fn default_browser_id(&self) -> Option<String> {
+        if let Some(d) = self.default_browser.lock().clone() { return Some(d); }
+        // call_inner, not call(): status has no tab, and going through call() would recurse.
+        let st = self.call_inner("status", &json!({}), 15_000).await.ok()?;
+        let id = st.get("extension").and_then(|e| e.get("browsers")).and_then(|a| a.as_array()).and_then(|a| a.iter().find(|b| b.get("default").and_then(|d| d.as_bool()).unwrap_or(false))).and_then(|b| b.get("id")).and_then(|i| i.as_str()).map(String::from);
+        if let Some(id) = &id { *self.default_browser.lock() = Some(id.clone()); }
+        id
+    }
+
+    pub fn register_browser(&self, tab: &str, browser: Option<String>) {
+        if let Some(b) = browser { self.tab_browser.lock().insert(tab.to_string(), b); }
+    }
+
     pub async fn ensure_tab(&self, opts: TabOpts) -> Result<Value> {
         self.tab_opts.lock().insert(opts.id.clone(), opts.clone());
         if let Some(b) = &opts.browser {
@@ -437,4 +463,16 @@ pub fn ref_of_re(outline: &str, role: &str, re: &regex::Regex) -> Option<String>
 
 pub fn describe_error(e: &anyhow::Error) -> String {
     e.to_string()
+}
+
+/// The relay's browser id for a config site key. Suffix `helium-this-computer` -> `helium-<COMPUTERNAME lowercase>`
+/// (the relay names browsers `<name>-<host>`); any other suffix is taken as the id itself. No suffix = None, and
+/// `call` then scopes to the relay's DEFAULT browser (cached from the relay status once it is up) so that a tab id
+/// shared with a second browser cannot be resolved to the wrong one.
+pub fn config_browser_id(site: &str) -> Option<String> {
+    let b = crate::types::browser_of(site)?;
+    if let Some(name) = b.strip_suffix("-this-computer") {
+        let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default().to_lowercase();
+        Some(format!("{name}-{host}"))
+    } else { Some(b.to_string()) }
 }
