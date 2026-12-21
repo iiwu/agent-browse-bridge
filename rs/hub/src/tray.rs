@@ -31,6 +31,7 @@ mod win {
         pub fn PostQuitMessage(code: i32) -> ();
         pub fn DestroyWindow(hwnd: *mut core::ffi::c_void) -> i32;
         pub fn LoadIconW(inst: *mut core::ffi::c_void, name: *const u16) -> *mut core::ffi::c_void;
+        pub fn CreateIconFromResourceEx(presbits: *const u8, dwResSize: u32, fIcon: i32, dwVer: u32, cxDesired: i32, cyDesired: i32, flags: u32) -> *mut core::ffi::c_void;
         pub fn LoadCursorW(inst: *mut core::ffi::c_void, name: *const u16) -> *mut core::ffi::c_void;
         pub fn GetSystemMetrics(n: i32) -> i32;
         pub fn SetForegroundWindow(hwnd: *mut core::ffi::c_void) -> i32;
@@ -78,7 +79,7 @@ unsafe fn run() {
     let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("agent-bridge").as_ptr(), WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null_mut());
     if hwnd.is_null() { eprintln!("tray: CreateWindow failed"); return; }
     HWND.with(|h| *h.borrow_mut() = Some(hwnd));
-    let icon = LoadIconW(inst, IDI_APPLICATION);
+    let icon = load_icon().unwrap_or_else(|| LoadIconW(inst, IDI_APPLICATION));
     let mut ni = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: WM_APP_TRAY, hIcon: icon, szTip: [0; 128], dwState: 0, dwStateMask: 0, szInfo: [0; 256], union: 0, szInfoTitle: [0; 64], dwInfoFlags: 0, guidItem: [0; 16], hBalloonIcon: std::ptr::null_mut() };
     copy_into(&mut ni.szTip, &tooltip(&TRAY.snapshot()));
     Shell_NotifyIconW(NIM_ADD, &mut ni);
@@ -112,9 +113,14 @@ unsafe extern "system" fn wndproc(hwnd: *mut core::ffi::c_void, msg: u32, w: usi
             // the Win11 overflow flyout re-dispatches a right click as WM_LBUTTONDOWN.
             let m = l as u32;
             const WM_LBUTTONDOWN: u32 = 0x200; const WM_RBUTTONDOWN: u32 = 0x204; const WM_CONTEXTMENU: u32 = 0x7B;
-            if m == WM_LBUTTONDOWN || m == WM_LBUTTONUP { open_console(); return 0; }
+            // Act on button UP only (the Win11 flyout emits DOWN/UP/DOWN per click — acting on DOWN opened the
+            // console three times per click), and never twice within 400 ms.
+            if m == WM_LBUTTONUP { if debounce() { open_console(); } return 0; }
             match m {
-                WM_RBUTTONUP | WM_RBUTTONDOWN | WM_CONTEXTMENU => {
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    // (a match GUARD would run debounce() for every non-matching message too, burning the token before the real one)
+                    if !debounce() { return 0; }
+                    crate::supervisor::tray_log("menu");
                     let s = TRAY.snapshot();
                     let menu = CreatePopupMenu();
                     let ver = format!("agent-bridge {}", s.version);
@@ -153,11 +159,48 @@ unsafe extern "system" fn wndproc(hwnd: *mut core::ffi::c_void, msg: u32, w: usi
     }
 }
 
+/// The bridge mark from assets/agent-bridge.ico (embedded with include_bytes!), decoded by the shell into an HICON
+/// at the tray's size; None if the bytes are not an icon (then the generic application icon is used).
+/// The largest image entry of an .ico (directory of entries), as (width, bytes of that one image).
+fn largest_icon_entry(ico: &[u8]) -> Option<(u32, &[u8])> {
+    if ico.len() < 6 || ico[2] != 1 || ico[3] != 0 { return None; } // not an icon directory
+    let n = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut best: Option<(u32, &[u8])> = None;
+    for i in 0..n {
+        let e = 6 + i * 16;
+        let w = *ico.get(e)? as u32; let h = *ico.get(e + 1)? as u32;
+        let size = u32::from_le_bytes([*ico.get(e + 8)?, *ico.get(e + 9)?, *ico.get(e + 10)?, *ico.get(e + 11)?]);
+        let off = u32::from_le_bytes([*ico.get(e + 12)?, *ico.get(e + 13)?, *ico.get(e + 14)?, *ico.get(e + 15)?]) as usize;
+        let dim = if w == 0 { 256 } else { w } * if h == 0 { 256 } else { h };
+        let slice = ico.get(off..off + size as usize)?;
+        if best.map(|(d, _)| dim > d).unwrap_or(true) { best = Some((dim, slice)); }
+    }
+    best
+}
+
+#[cfg(windows)]
+fn load_icon() -> Option<*mut core::ffi::c_void> {
+    const ICO: &[u8] = include_bytes!("../assets/agent-bridge.ico");
+    let (_, bits) = largest_icon_entry(ICO)?;
+    let h = unsafe { win::CreateIconFromResourceEx(bits.as_ptr(), bits.len() as u32, 1, 0x00030000, 0, 0, 0) };
+    if h.is_null() { None } else { Some(h) }
+}
+
+thread_local! { static LAST_ACT: std::cell::Cell<std::time::Instant> = std::cell::Cell::new(std::time::Instant::now()); }
+/// True if at least 400 ms passed since the last tray action (one click = one action).
+#[cfg(windows)]
+fn debounce() -> bool {
+    let now = std::time::Instant::now();
+    if now.duration_since(LAST_ACT.with(|l| l.get())).as_millis() < 400 { return false; }
+    LAST_ACT.with(|l| l.set(now)); true
+}
+
 /// Open the console in the default browser. ShellExecute can block for seconds while the shell hands off to the
 /// browser, so it never runs on the tray thread (which must keep pumping messages).
 #[cfg(windows)]
 fn open_console() {
     let url = TRAY.console_url();
+    crate::supervisor::tray_log("open console");
     std::thread::spawn(move || unsafe { win::ShellExecuteW(std::ptr::null_mut(), win::wide("open").as_ptr(), win::wide(&url).as_ptr(), std::ptr::null(), std::ptr::null(), 1); });
 }
 
@@ -169,3 +212,17 @@ pub fn refresh() {
 
 #[cfg(not(windows))]
 pub fn refresh() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn embedded_ico_parses_and_is_our_mark() {
+        const ICO: &[u8] = include_bytes!("../assets/agent-bridge.ico");
+        let (dim, bits) = largest_icon_entry(ICO).expect("ico directory");
+        assert_eq!(dim, 256 * 256, "largest entry should be 256x256");
+        // The 256 entry is PNG-encoded: the signature must be there, and it must be a real image, not a stub.
+        assert!(bits.starts_with(&[0x89, b'P', b'N', b'G']), "largest entry is not PNG");
+        assert!(bits.len() > 2000, "256px entry suspiciously small");
+    }
+}
