@@ -233,8 +233,9 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         let body = read_body(req).await;
         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let r: TaskRef = serde_json::from_value(v.clone()).unwrap_or_default();
-        if r.site.is_empty() || r.name.is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "site and name are required")); }
         let op = path.trim_start_matches("/api/session/").to_string();
+        // create addresses a site, not an existing task, so name may be empty (also on the federated path).
+        if r.site.is_empty() || (r.name.is_empty() && op != "create") { return Ok(eresp(StatusCode::BAD_REQUEST, "site and name are required")); }
         // Federated site: forward to the peer with the node suffix stripped.
         if let Some(node) = node_of(&r.site) {
             let mut v2 = v.clone(); v2["site"] = Value::String(crate::federate::unqualify(&r.site).to_string());
@@ -258,6 +259,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
                 if mid.is_empty() || opt.is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "site, name, messageId, option are required")); }
                 deps.sessions.decide(&r, &mid, &opt).await.map(|_| json!({"ok":true}))
             }
+            "create" => deps.sessions.create(&r.site).await.map(|t| serde_json::to_value(t).unwrap_or(Value::Null)),
             "rename" | "archive" | "delete" | "unarchive" => {
                 let res = match op.as_str() {
                     "rename" => { let n = v.get("newName").and_then(|m| m.as_str()).unwrap_or("").to_string(); if n.trim().is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "newName is required")); } deps.sessions.rename(&r, n.trim()).await }
@@ -422,7 +424,7 @@ async fn status(deps: &WebDeps) -> Value {
     let current = deps.sessions.current().await;
     let activities = deps.sessions.activities().await;
     let blocked: Value = activities.iter().map(|(k, v)| (k.clone(), json!(v.blocked.clone().unwrap_or_default()))).collect::<serde_json::Map<String, Value>>().into();
-    let caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
+    let caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"create": c.create, "rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
     let sites: Vec<Value> = deps.sites.iter().map(|(s, t, b)| json!({"site": s, "tab": t, "browser": b})).collect();
     json!({
         "uptimeSec": deps.started_at.elapsed().as_secs(),

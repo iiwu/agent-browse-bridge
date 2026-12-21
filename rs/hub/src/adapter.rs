@@ -83,6 +83,10 @@ pub trait SiteAdapter: Send + Sync {
     async fn decide(&self, task: &Task, message_id: &str, option: &str) -> Result<String>;
     async fn last_messages(&self, n: usize) -> Result<Vec<String>>;
     // Task management on the site itself; None = not supported.
+    /// Create a new task on the site and leave the tab showing it.
+    async fn create_task(&self) -> Result<Task> {
+        Err(anyhow::anyhow!("not supported"))
+    }
     async fn rename_task(&self, _task: &Task, _name: &str) -> Result<()> {
         Err(anyhow::anyhow!("not supported"))
     }
@@ -102,6 +106,7 @@ pub trait SiteAdapter: Send + Sync {
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Caps {
+    pub create: bool,
     pub rename: bool,
     pub archive: bool,
     pub unarchive: bool,

@@ -271,6 +271,14 @@ impl Sessions {
     }
 
     /// Rename / archive / delete a thread on the site itself (no hub copy); the task cache for that site is dropped.
+    /// Create a new task on the site; the tab is left showing it. Returns the created task.
+    pub async fn create(&self, site: &str) -> Result<Task> {
+        let a = self.hub.adapter(site)?;
+        if !a.caps().create { bail!("[{}] 不支持新建会话", site); }
+        let task = self.hub.with_site(site, |a| async move { a.create_task().await }, None).await?;
+        self.task_cache.lock().remove(site);
+        Ok(task)
+    }
     pub async fn rename(&self, r: &TaskRef, name: &str) -> Result<()> {
         let (task, a) = self.resolve(r).await?;
         if !a.caps().rename { bail!("[{}] 不支持重命名", r.site); }

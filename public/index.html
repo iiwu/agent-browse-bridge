@@ -735,6 +735,11 @@
       if (nodeOf(site)) g.classList.add('remote');
       g.innerHTML = '<div class="title">' + provider(site) + '<span class="name">' + esc(siteName(site)) + '</span>' +
         (blocked ? '<span class="badge off" title="' + esc(blocked) + '">无额度</span>' : '') + '<span class="cnt">' + (t.loading ? '更新中…' : shownTasks.length) + '</span></div>';
+      if (((status?.caps || {})[site] || {}).create) {
+        const nb = document.createElement('button'); nb.className = 'more'; nb.textContent = '＋'; nb.title = '新建会话';
+        nb.onclick = (ev) => { ev.stopPropagation(); createTask(site); };
+        g.querySelector('.title').appendChild(nb);
+      }
       for (const task of shownTasks) {
         const cur = currentName(site) === task.name;
         const d = document.createElement('div'); d.className = 'taskitem' + (task.kind === 'main' ? ' main' : '') + (selected && selected.site === site && selected.name === task.name ? ' sel' : '') + (cur ? ' cur' : '');
@@ -795,6 +800,14 @@
     m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
   }
   const baseName = (n) => n.replace(/ #\d+$/, '');
+  async function createTask(site) {
+    try {
+      const t = await api('POST', '/api/session/create', { site, name: '' });
+      toast('✅ 已新建会话');
+      await loadTasks(true);
+      if (t && t.name) selectTask({ site, name: t.name, url: t.url });
+    } catch (e) { toast('新建失败：' + e.message, 'error'); }
+  }
   async function manage(t, action, extra) {
     try {
       await api('POST', '/api/session/' + action, { ...t, ...(extra || {}) });

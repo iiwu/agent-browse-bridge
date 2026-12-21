@@ -595,7 +595,30 @@ impl SiteAdapter for MuseAdapter {
         Ok(vec![direct_links(&clean_text(tail.as_str().unwrap_or("")))])
     }
 
-    fn caps(&self) -> Caps { Caps { rename: true, archive: true, unarchive: true, del: true } }
+    fn caps(&self) -> Caps { Caps { create: true, rename: true, archive: true, unarchive: true, del: true } }
+
+    async fn create_task(&self) -> Result<Task> {
+        self.ensure_ready().await?;
+        self.panel_outline().await?;
+        let before_url = self.base().url().await.unwrap_or_default();
+        let before_rows = self.ctx.browse.eval(&self.ctx.tab_id, "document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length").await.map(|v| v.as_f64().unwrap_or(0.0) as usize).unwrap_or(0);
+        let before_name = self.current_thread_name().await.ok().flatten().unwrap_or_default();
+        // Mark the button, then real-click it (same pattern as unarchive's Side chat options).
+        let marked = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const b = [...document.querySelectorAll('button')].find((x) => /^New side chat$/i.test((x.getAttribute('aria-label') || x.textContent || '').trim())); if (!b) return 'no'; b.setAttribute('data-ab-new', '1'); return 'ok'; })()"#).await?;
+        if marked.as_str() != Some("ok") { bail!("muse: 没有「New side chat」按钮（侧栏未展开或页面未渲染）"); }
+        self.ctx.browse.click(&self.ctx.tab_id, "[data-ab-new=\"1\"]").await?;
+        // A fresh side chat shows an empty composer; URL may stay on HOME until the first message,
+        // so accept any of: URL changed, a new thread row appeared, or the current row changed.
+        let ready = self.base().wait_for(|| async {
+            let url = self.base().url().await.unwrap_or_default();
+            let rows = self.ctx.browse.eval(&self.ctx.tab_id, "document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length").await.map(|v| v.as_f64().unwrap_or(0.0) as usize).unwrap_or(0);
+            let name = self.current_thread_name().await.ok().flatten().unwrap_or_default();
+            Ok(url != before_url || rows > before_rows || (!name.is_empty() && name != before_name))
+        }, 10_000, true).await?;
+        self.wait_composer().await?;
+        if !ready { bail!("muse: 点了「New side chat」但页面没有变化（URL/会话行/当前会话均未变）"); }
+        self.current_task().await?.ok_or_else(|| anyhow::anyhow!("muse: 新建后读不到当前会话"))
+    }
 
     async fn rename_task(&self, task: &Task, name: &str) -> Result<()> {
         let want = name.trim();
