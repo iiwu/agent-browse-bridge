@@ -5,7 +5,9 @@
 #![windows_subsystem = "windows"]
 mod adapter;
 mod browse;
+mod cdp;
 mod config;
+mod driver;
 mod federate;
 mod hark;
 mod hub;
@@ -78,9 +80,18 @@ async fn run() -> Result<()> {
     // Event bus first: the relay client reports every call to it (the console's 调用记录 pane).
     let bus = Arc::new(hub::Bus::default());
     let bus_t = bus.clone();
-    let browse = Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(Arc::new(move |tool: &str, ms: u64, ok: bool, err: Option<&str>| {
+    let trace: Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync> = Arc::new(move |tool: &str, ms: u64, ok: bool, err: Option<&str>| {
         bus_t.trace(serde_json::json!({ "ts": hub::Bus::now(), "tool": tool, "ms": ms, "ok": ok, "error": err }));
-    }))));
+    });
+    // Driver selection (`driver: browse|cdp`, default browse): Browse relay + extension in the daily
+    // browser, or CDP straight to a dedicated Edge profile (no relay, no extension). Adapters only see
+    // the Driver enum; the variable keeps its historical name to keep the diff small.
+    let browse = Arc::new(if cfg.use_cdp() {
+        log(format!("driver: cdp (dedicated Edge profile, debugging port {})", cfg.cdp().port));
+        driver::Driver::Cdp(Arc::new(cdp::Cdp::new(cfg.cdp(), log.clone(), Some(trace))))
+    } else {
+        driver::Driver::Browse(Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(trace))))
+    });
 
     // Adapters: one per `tabs` entry in config.yaml (hark, muse, site@browser …).
     // Adapter diagnostics go to the hub log AND the console's log pane (they used to be file-only, which made a

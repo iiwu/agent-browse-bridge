@@ -9,6 +9,10 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
+    /// Page driver: `browse` (default, OpenCode Browse relay + extension in the daily browser) or `cdp`
+    /// (hub talks CDP directly to a dedicated Edge profile started with --remote-debugging-port; see `cdp:`).
+    pub driver: Option<String>,
+    pub cdp: Option<CdpCfg>,
     pub relay: Option<String>,
     pub relay_token: Option<String>,
     pub browse_cli: Option<String>,
@@ -30,6 +34,28 @@ pub struct Config {
     /// Not a config key itself; main.rs logs these once at startup.
     #[serde(skip)]
     pub dead_config_warnings: Vec<String>,
+}
+
+/// CDP driver settings (only read when `driver: cdp`). The browser is a DEDICATED profile: hub launches
+/// Edge with `--user-data-dir=<profileDir> --remote-debugging-port=<port>` (never the daily profile —
+/// Chromium refuses the debugging port on the default profile anyway) and drives muse/hark tabs in it.
+/// Copy an existing Edge User Data dir to profileDir to carry the login over without re-signing-in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CdpCfg {
+    pub port: u16,
+    pub profile_dir: Option<String>,
+    pub exe_path: Option<String>,
+    /// Launch the browser when the debugging port does not answer. Default true; false = connect only
+    /// (the user starts Edge themselves with the same flags).
+    pub auto_launch: bool,
+    /// Start the dedicated window minimized. Default false (visible window, like the Browse tabs).
+    pub start_minimized: bool,
+}
+impl Default for CdpCfg {
+    fn default() -> Self {
+        Self { port: 9222, profile_dir: None, exe_path: None, auto_launch: true, start_minimized: false }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -66,6 +92,13 @@ impl Config {
     }
     pub fn group(&self) -> &str {
         self.group.as_deref().unwrap_or("agent-bridge")
+    }
+    /// True when `driver: cdp`; anything else (unset, `browse`, a typo) keeps the Browse relay path.
+    pub fn use_cdp(&self) -> bool {
+        self.driver.as_deref().map(|d| d.trim().eq_ignore_ascii_case("cdp")).unwrap_or(false)
+    }
+    pub fn cdp(&self) -> CdpCfg {
+        self.cdp.clone().unwrap_or_default()
     }
     pub fn tracker(&self) -> TrackerCfg {
         self.tracker.clone().unwrap_or_default()
@@ -152,6 +185,27 @@ mod tests {
         assert_eq!(c.browser_id_for("muse@helium-this-computer"), Some(format!("helium-{host}")));
         assert_eq!(site_slug("muse@helium-this-computer"), "muse-helium-this-computer");
         assert_eq!(site_slug("hark"), "hark");
+    }
+
+    #[test]
+    fn driver_defaults_to_browse_and_cdp_section_parses() {
+        // Old config without driver/cdp: Browse path, CDP defaults ready if switched on later.
+        let c: Config = serde_yaml::from_str("tabs:\n  muse: muse\n").expect("minimal config parses");
+        assert!(!c.use_cdp());
+        let d = c.cdp();
+        assert_eq!((d.port, d.auto_launch, d.start_minimized), (9222, true, false));
+        assert!(d.profile_dir.is_none() && d.exe_path.is_none());
+        let text = "driver: cdp\ncdp:\n  port: 9333\n  profileDir: D:/edge-cdp-profile\n  exePath: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe\n  autoLaunch: false\n  startMinimized: true\ntabs:\n  muse: muse\n";
+        let c: Config = serde_yaml::from_str(text).expect("cdp config parses");
+        assert!(c.use_cdp());
+        let d = c.cdp();
+        assert_eq!(d.port, 9333);
+        assert_eq!(d.profile_dir.as_deref(), Some("D:/edge-cdp-profile"));
+        assert!(d.exe_path.as_deref().unwrap().ends_with("msedge.exe"));
+        assert!(!d.auto_launch && d.start_minimized);
+        // A typo must not silently switch drivers.
+        let c: Config = serde_yaml::from_str("driver: cdp2\ntabs:\n  muse: muse\n").unwrap();
+        assert!(!c.use_cdp());
     }
 
     #[test]

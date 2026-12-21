@@ -28,7 +28,7 @@ pub struct WebDeps {
     pub token: String,
     pub hub: Arc<Hub>,
     pub sessions: Arc<Sessions>,
-    pub browse: Arc<crate::browse::Browse>,
+    pub browse: Arc<crate::driver::Driver>,
     pub started_at: std::time::Instant,
     pub public_dir: PathBuf,
     pub sites: Vec<(String, String, Option<String>)>, // (site, tab, browser)

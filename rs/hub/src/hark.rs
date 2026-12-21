@@ -1,6 +1,7 @@
 //! hark.com adapter — mirrors src/adapters/hark.ts. Page scripts from page/hark/*.js and page/_shared/*.js.
 use crate::adapter::{download_via_page, AdapterContext, clean_text, parse_display_time_d, Base, Caps, SiteAdapter};
-use crate::browse::{ref_of, tab_hung, wait_composer};
+use crate::browse::{ref_of, tab_hung};
+use crate::driver::wait_composer;
 use crate::types::*;
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;

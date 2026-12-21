@@ -272,3 +272,7 @@ A（你的面板）──── pair token ────▶ B（另一台，可�
 - 完成判定：文本静默 3 次轮询；长回复中途停顿 >9 s 会提前判定
 - 同站两个任务同时实时显示需要第二个标签页；跨站天然可以
 - Windows 二进制；源码跨平台但 supervisor 的 netstat/taskkill 是 Windows 专用
+
+## CDP 驱动（driver: cdp，cdp-driver 分支）
+
+与 Browse 驱动并存的第二条链路：hub 直连专用 Edge profile 的 `--remote-debugging-port`（独立 `--user-data-dir`，窗口可见/可最小化），省掉 Browse relay 进程与扩展。裸 CDP（不用 Playwright、不加 `--enable-automation`，`navigator.webdriver` 不置位）；WebSocket 客户端为手写最小 RFC 6455（仅 ws://127.0.0.1，零新依赖，CI `--locked` 不受影响）。上层经 `driver.rs` 的 `Driver` enum 抽象，page adapter JS 不变；snapshot 由 Accessibility.getFullAXTree 转成与 relay 相同的 outline 文本格式，ref 映射到 backendDOMNodeId。config：`driver: browse|cdp`（默认 browse）+ `cdp:` 段（port/profileDir/exePath/autoLaunch/startMinimized）。把现有 Edge User Data 复制到 profileDir 可免重登。实机验证待做：Edge CDP 连接、upload、snapshot 格式、浏览器拉起。

@@ -1,6 +1,7 @@
 //! muse.ai adapter — mirrors src/adapters/muse.ts. Page scripts come from page/muse/*.js and page/_shared/*.js.
 use crate::adapter::{download_via_page, AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
-use crate::browse::{ref_of, ref_of_re, tab_hung, wait_composer};
+use crate::browse::{ref_of, ref_of_re, tab_hung};
+use crate::driver::wait_composer;
 use crate::types::*;
 use crate::adapter::Probe;
 use anyhow::{bail, Result};
