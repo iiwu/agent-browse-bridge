@@ -33,8 +33,6 @@
   .brand { width:28px; height:28px; display:block; color:#fff; background:#3167de; border-radius:8px; }
   header .dot { width:8px; height:8px; border-radius:50%; background:var(--mut); display:inline-block; box-shadow:0 0 0 3px color-mix(in srgb, var(--mut) 22%, transparent); transition:background .2s; }
   header .dot.ok { background:var(--ok); box-shadow:0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); } header .dot.err { background:var(--err); box-shadow:0 0 0 3px color-mix(in srgb, var(--err) 22%, transparent); }
-  header #uptime { white-space:nowrap; max-width:180px; overflow:hidden; text-overflow:ellipsis; cursor:pointer; background:none; border:0; border-right:1px solid var(--line); padding:1px 14px 1px 0; margin-right:5px; font:inherit; font-size:12px; font-variant-numeric:tabular-nums; }
-  header #uptime:hover { color:var(--fg); }
   header .dot { margin:0 6px; vertical-align:1px; width:7px; height:7px; }
   nav { display:flex; gap:4px; height:100%; }
   nav button { background:none; color:var(--mut); border:0; padding:0 13px; font:inherit; font-weight:500; cursor:pointer; position:relative; white-space:nowrap; }
@@ -47,27 +45,15 @@
   header button.icon.on { color:var(--acc); }
   .ico { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex:none; }
   main { display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }
-  #tab-status, #tab-config { padding:14px; }
   section.tab { display:none; min-height:0; }
   section.tab.active { display:flex; flex-direction:column; flex:1 1 auto; }
-  #tab-config.active { display:block; overflow:auto; -webkit-overflow-scrolling:touch; }
-  #tab-status.active { display:flex; flex-direction:column; gap:14px; overflow:hidden; }
-  #tab-status .cards { flex:0 1 auto; min-height:0; overflow:auto; }
   .diag { flex:1 1 320px; min-height:240px; display:grid; grid-template-columns:1fr 1fr; gap:14px; }
   .pane { display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:var(--sh); overflow:hidden; }
   .pane .ph { flex:0 0 auto; padding:8px 14px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; }
   .pane .ph .hint { font-weight:400; }
   .pane .ph button { margin-left:auto; }
   .pane .tabpane { padding:8px 14px; }
-  /* Diagnostics cards: 12-column grid, each card takes the share its content needs (w4 / w8 / w12). */
-  .cards { display:grid; grid-template-columns:repeat(12,1fr); gap:12px; align-items:stretch; }
-  .cards .card { min-width:0; overflow:auto; }
   #tabs td.url { overflow-wrap:anywhere; max-width:420px; } #tabs tr.site td:first-child { font-weight:600; }
-  .card h3 .hint { font-weight:400; text-transform:none; letter-spacing:0; }
-  .cards .w4 { grid-column:span 4; } .cards .w8 { grid-column:span 8; } .cards .w12 { grid-column:1 / -1; }
-  @media (max-width: 1500px) { .cards .w4, .cards .w8 { grid-column:span 6; } }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; box-shadow:var(--sh); }
-  .card h3 { margin:0 0 10px; font-size:11.5px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.07em; }
   table { width:100%; border-collapse:collapse; }
   th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--mut); font-weight:500; font-size:12px; }
@@ -98,14 +84,12 @@
   .ntab .cnt { font-size:11px; color:var(--cap); font-variant-numeric:tabular-nums; }
   .ntab.off .nico { opacity:.5; }
   .ntab.off::after { content:'离线'; font-size:10px; color:var(--err); }
-  .listhead.nodes #refreshTasks { margin-left:auto; }
   .listhead.nodes .addnode { width:30px; height:30px; padding:0; justify-content:center; }
   .col .hd { border-bottom:1px solid var(--line); }
   .debug button.icon[aria-pressed="true"] { color:var(--acc); background:color-mix(in srgb,var(--acc) 12%,var(--panel)); }
-  .debug .tx.home #collapseToggle { display:none; }
-  #taskTitle, #taskUrl { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tx.home #agentBar { display:none; }
+  #taskTitle { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #taskTitle { font-weight:600; font-size:14px; }
-  #taskUrl { flex:1; }
   .col .body { flex:1; min-height:0; overflow:auto; }
   /* Agent status bar: one quiet line under the title bar (muse-style: dot + text, meta right-aligned). */
   .agentbar { flex:none; display:flex; align-items:center; gap:8px; padding:6px 16px; border-bottom:1px solid var(--line); font-size:12.5px; color:var(--mut); min-height:30px; box-sizing:border-box; }
@@ -118,7 +102,6 @@
   @media (prefers-reduced-motion: reduce) { .agentbar .adot.busy, .sitegroup .title .adot.busy, .chattabs .adot.busy { animation:none; } }
   .agentbar .astate { color:var(--fg); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .agentbar .adur { font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .agentbar .ameta { margin-left:auto; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; }
 
   /* Pinned chat tabs (view tabs): cross-node/site, active tab drives the page, others are cached views. */
   .chattabs { flex:none; display:flex; gap:4px; padding:6px 10px 0; overflow-x:auto; scrollbar-width:thin; }
@@ -169,8 +152,6 @@
   .col.list { background:color-mix(in srgb,var(--panel2) 74%,var(--panel)); border-right:1px solid var(--line); }
   .listhead { font-size:14px; font-weight:600; padding-right:10px; }
   .listhead .count, .sitegroup .cnt { font-size:12px; color:var(--mut); font-weight:400; font-variant-numeric:tabular-nums; }
-  #refreshTasks { margin-left:auto; }
-  #refreshTasks:disabled { opacity:.5; cursor:wait; }
   .listsearch { display:flex; align-items:center; position:relative; margin:0 12px 6px; color:var(--mut); }
   .listsearch .ico { position:absolute; left:10px; pointer-events:none; width:15px; }
   .listsearch input { width:100%; height:33px; padding:0 10px 0 32px; background:var(--panel); }
@@ -178,13 +159,6 @@
   .listfoot { padding:8px 16px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
   #tasksAt { font-size:11.5px; }
   .list-empty { padding:20px; text-align:center; color:var(--mut); }
-  /* Version + update: a quiet "v0.2.0" in the header that turns into a pill when a release is newer. */
-  #ver { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; padding:3px 9px; border-radius:999px; border:1px solid transparent; color:var(--mut); white-space:nowrap; }
-  #ver.up { color:var(--acc); border-color:color-mix(in srgb,var(--acc) 45%,var(--line)); background:color-mix(in srgb,var(--acc) 10%,var(--panel)); cursor:pointer; }
-  #ver.busy { opacity:.6; }
-  #ver .ring { width:10px; height:10px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ab-spin .8s linear infinite; display:none; }
-  #ver.busy .ring { display:inline-block; } #ver.busy .vdot { display:none; }
-  #ver .vdot { width:6px; height:6px; border-radius:50%; background:currentColor; }
   @keyframes ab-spin { to { transform:rotate(360deg); } }
   #updatebar { display:none; align-items:center; gap:10px; padding:7px 16px; font-size:12.5px; border-bottom:1px solid var(--line); background:color-mix(in srgb,var(--acc) 8%,var(--panel)); }
   #updatebar.show { display:flex; }
@@ -240,16 +214,16 @@
   .tag { font-size:10px; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:0 6px; white-space:nowrap; line-height:16px; }
   .tag.im { color:var(--acc); border-color:var(--acc); }
   .tag.remote { color:var(--mut); border-style:dashed; margin-left:4px; vertical-align:middle; }
-  #tab-peers .frow { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:nowrap; }
-  #tab-peers input[type=text], #tab-peers input[type=password] { box-sizing:border-box; height:32px; line-height:30px; padding:0 9px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:inherit; font:inherit; font-size:13px; flex:1 1 0; min-width:0; }
-  #tab-peers input:focus { outline:none; border-color:var(--acc); }
-  #tab-peers input[type=password] { letter-spacing:.35em; font-size:15px; font-family:ui-monospace,Consolas,monospace; flex:0 0 104px; text-align:center; }
-  #tab-peers .frow button { flex:none; height:32px; }
+  #set-peers .frow { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:nowrap; }
+  #set-peers input[type=text], #set-peers input[type=password] { box-sizing:border-box; height:32px; line-height:30px; padding:0 9px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:inherit; font:inherit; font-size:13px; flex:1 1 0; min-width:0; }
+  #set-peers input:focus { outline:none; border-color:var(--acc); }
+  #set-peers input[type=password] { letter-spacing:.35em; font-size:15px; font-family:ui-monospace,Consolas,monospace; flex:0 0 104px; text-align:center; }
+  #set-peers .frow button { flex:none; height:32px; }
   .pinbox { display:flex; align-items:center; gap:12px; margin-top:10px; padding:8px 12px; border:1px dashed var(--acc); border-radius:8px; background:color-mix(in srgb,var(--acc) 6%,var(--panel)); }
   .pinbox code { font-size:22px; letter-spacing:.3em; font-family:ui-monospace,Consolas,monospace; color:var(--acc); line-height:1; }
-  #tab-peers code.tok { cursor:pointer; user-select:all; letter-spacing:.02em; }
-  #tab-peers code.tok:hover { color:var(--acc); }
-  #tab-peers .card p { margin:0 0 8px; line-height:1.5; }
+  #set-peers code.tok { cursor:pointer; user-select:all; letter-spacing:.02em; }
+  #set-peers code.tok:hover { color:var(--acc); }
+  #set-peers p { margin:0 0 8px; line-height:1.5; }
   .sitegroup.remote .title .name { color:var(--mut); }
   .banner { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:7px 12px; margin:4px 0; color:var(--mut); display:flex; gap:8px; align-items:center; }
   #notices { position:fixed; z-index:55; right:12px; top:54px; width:min(380px,calc(100% - 24px)); max-height:45vh; overflow:auto; }
@@ -357,7 +331,7 @@
     .row .att { max-width:100%; }
     header { padding:0 10px; gap:10px; height:46px; }
     header h1 { font-size:14px; gap:6px; }
-    header #uptime, #goHome { display:none; }
+    #goHome { display:none; }
     nav { margin-left:auto; gap:0; }
     nav button { padding:0 8px; }
     header .tools { margin-left:0; gap:0; }
@@ -373,16 +347,12 @@
     #toggleList { display:none; }
     .debug #backToList { display:grid; flex:none; }
     .col .hd { padding:6px 10px; gap:6px; }
-    .col .hd #taskUrl { text-align:right; min-width:95px; font-size:11px; }
     .txcol { padding:4px 10px 10px; }
     .col .ft { padding:0 10px 10px; }
     .bubble { max-width:88%; }
     .row.them .bubble, .row.them .bubble.md, .row.me .bubble.md { max-width:100%; }
     .typing .live { max-width:180px; }
-    .cards .w4, .cards .w8 { grid-column:1 / -1; }
-    #tab-status.active { display:block; overflow:auto; }
-    #tab-status .cards { overflow:visible; }
-    .diag { grid-template-columns:1fr; }
+          .diag { grid-template-columns:1fr; }
     .pane { height:44vh; }
     .trace { grid-template-columns:58px 56px minmax(0,1fr) 44px; }
     .form { grid-template-columns:1fr; gap:4px 8px; }
@@ -395,7 +365,7 @@
     .composer .cbtn { width:36px; height:36px; }
     .taskitem .more, .taskitem .pin { opacity:1; pointer-events:auto; width:32px; flex-basis:32px; height:32px; }
   }
-  @media (max-width:410px) { .brand-name { display:none; } nav { margin-left:0; } header .tools { margin-left:auto; } }
+  @media (max-width:410px) { nav { margin-left:0; } header .tools { margin-left:auto; } }
   :root { color-scheme:light dark; }
   [data-theme=light] { color-scheme:light; }
   [data-theme=dark] { color-scheme:dark; }
@@ -404,7 +374,6 @@
   .overview { flex:1; display:flex; flex-direction:column; overflow:auto; padding:24px 32px; }
   .launch { margin:auto; width:min(650px,100%); padding-bottom:6vh; }
   .launch h2 { margin:0 0 22px; text-align:center; font-size:22px; letter-spacing:.02em; font-weight:600; }
-  .bridge { display:block; width:min(260px,100%); margin:0 auto 15px; color:var(--acc); }
   #quick { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr)); gap:12px; }
   #quick .hint { text-align:center; grid-column:1 / -1; }
   .shortcut { padding:15px 16px; display:grid; gap:12px; text-align:left; font:inherit; border:1px solid var(--line); border-radius:13px; color:var(--fg); background:var(--panel); cursor:pointer; transition:background .15s,border-color .15s; }
@@ -474,8 +443,7 @@
     #sideResizer { display:none; }
     .ctab { max-width:72vw; }
     .agentbar { padding:5px 10px; }
-    .agentbar .ameta { display:none; }
-    .bubble { max-width:92%; }
+      .bubble { max-width:92%; }
     #toBottom { right:12px; bottom:88px; }
     .msgacts { top:-10px; }
     header .tools #ver { display:none; }
@@ -483,23 +451,101 @@
     .dlg { width:min(420px,94vw); }
     .palette-back { padding-top:6vh; }
   }
+
+  /* ---- redesign: quiet header, settings page, merged title/status line ---- */
+  header { height:46px; padding:0 14px; gap:14px; background:var(--bg); border-bottom:0; }
+  header h1 { font-size:0; }
+  .brand { width:24px; height:24px; border-radius:7px; }
+  nav { align-items:center; gap:2px; }
+  nav button { padding:5px 12px; border-radius:999px; }
+  nav button:hover { background:var(--hover); }
+  nav button.active { color:var(--fg); background:var(--sel); font-weight:600; }
+  nav button.active::after { display:none; }
+  header .tools { position:relative; }
+  #statusBtn { display:inline-flex; align-items:center; gap:6px; border:0; background:transparent; color:var(--mut); font:inherit; font-size:12px; padding:6px 8px; border-radius:999px; cursor:pointer; }
+  #statusBtn:hover { background:var(--hover); }
+  #statusBtn .dot { margin:0; }
+  #statusBtn:not(.bad) #runtime { display:none; }
+  #statusBtn.bad { color:var(--err); }
+  #verDot { width:7px; height:7px; border-radius:50%; background:var(--acc); }
+  #sysMenu { position:absolute; right:0; top:calc(100% + 6px); z-index:80; min-width:240px; padding:5px; background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:var(--sh); display:flex; flex-direction:column; }
+  #sysMenu[hidden] { display:none; }
+  #sysMenu .mi { display:flex; align-items:center; gap:8px; width:100%; box-sizing:border-box; text-align:left; border:0; background:transparent; color:var(--fg); font:inherit; font-size:13px; padding:8px 10px; border-radius:8px; cursor:pointer; }
+  #sysMenu .mi:hover { background:var(--hover); }
+  #sysMenu .mi .ico { width:15px; height:15px; color:var(--mut); }
+  #sysMenu .mi-hint { margin-left:auto; color:var(--mut); font-size:11.5px; white-space:nowrap; }
+  #sysMenu .mi-sep { height:1px; background:var(--line); margin:5px 8px; }
+  #ver .ring { width:10px; height:10px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ab-spin .8s linear infinite; display:none; }
+  #ver.busy .ring { display:inline-block; }
+  #ver.up { color:var(--acc); font-weight:600; }
+  /* conversation: title + agent state on one line, no separate bar */
+  .col .hd { border-bottom:0; height:46px; }
+  #taskTitle { flex:0 1 auto; min-width:0; }
+  .agentbar { flex:none; display:inline-flex; align-items:center; gap:7px; font-size:12px; color:var(--mut); min-width:0; }
+  .agentbar .astate { color:var(--mut); font-weight:400; }
+  .agentbar .adur { font-variant-numeric:tabular-nums; }
+  .col.list { background:var(--bg); border-right:0; }
+  .listfoot { border-top:0; padding:4px 16px 8px; min-height:22px; box-sizing:border-box; }
+  .sitegroup + .sitegroup { border-top:0; margin-top:10px; }
+  .chattabs { padding-top:2px; }
+  .ctab { border:0; background:transparent; border-radius:8px; padding:5px 6px 5px 10px; }
+  .ctab.active { background:var(--sel); box-shadow:none; }
+  /* overview: quiet list, no decoration */
+  .launch { width:min(560px,100%); padding-bottom:10vh; }
+  .launch h2 { text-align:left; font-size:17px; font-weight:600; margin:0 0 14px; }
+  #quick { display:flex; flex-direction:column; gap:2px; }
+  .shortcut { border:0; background:transparent; border-radius:10px; padding:10px 12px; gap:3px; }
+  .shortcut:hover { background:var(--hover); border-color:transparent; }
+  /* settings: one column, sub-nav left (top on phones), sections separated by space */
+  #tab-settings.active { display:block; overflow:auto; -webkit-overflow-scrolling:touch; }
+  .settings { display:grid; grid-template-columns:150px minmax(0,760px); gap:36px; max-width:980px; margin:0 auto; padding:22px 24px 60px; }
+  .setnav { display:flex; flex-direction:column; gap:2px; position:sticky; top:22px; align-self:start; }
+  .setnav button { text-align:left; border:0; background:transparent; color:var(--mut); font:inherit; font-size:13px; padding:7px 10px; border-radius:8px; cursor:pointer; white-space:nowrap; }
+  .setnav button:hover { background:var(--hover); color:var(--fg); }
+  .setnav button.active { background:var(--sel); color:var(--fg); font-weight:600; }
+  .setsec { scroll-margin-top:16px; padding-bottom:34px; }
+  .setsec + .setsec { border-top:1px solid var(--line); padding-top:26px; }
+  .setsec h2 { font-size:16px; font-weight:650; margin:0 0 16px; }
+  .setsec h3 { font-size:13px; font-weight:600; margin:22px 0 8px; }
+  .setlead { margin:0 0 6px; overflow-wrap:anywhere; }
+  .cfg-group { font-size:11.5px; font-weight:600; color:var(--mut); letter-spacing:.06em; margin:18px 0 2px; }
+  .cfg-group:first-child { margin-top:0; }
+  .cfg-adv { margin-top:18px; }
+  .cfg-adv summary { cursor:pointer; color:var(--mut); font-size:12.5px; padding:4px 0; }
+  .cfg-adv .form { margin-top:10px; }
+  .cfg-actions { margin-top:18px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .cfgpathline { margin-top:14px; overflow-wrap:anywhere; }
+  #set-diag .diag { margin-top:22px; height:52vh; min-height:320px; }
+  .pane { border-radius:10px; box-shadow:none; }
+  th, td { border-bottom:1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+  @media (max-width:820px) {
+    header { height:44px; padding:0 10px; }
+    .settings { grid-template-columns:minmax(0,1fr); gap:14px; padding:14px 16px 48px; }
+    .setnav { flex-direction:row; overflow-x:auto; position:static; scrollbar-width:none; }
+    .setnav::-webkit-scrollbar { display:none; }
+    #set-diag .diag { height:auto; }
+    .agentbar .astate { max-width:34vw; }
+  }
 </style>
 </head>
 <body>
 <div id="notices" role="status"></div>
 <header>
-  <h1 aria-label="agent-bridge"><svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 21h22M6 17q10-17 20 0M10 13v8m12-8v8m-6-12v12"/></svg><span class="brand-name">agent-bridge</span></h1>
+  <h1 aria-label="agent-bridge" title="agent-bridge"><svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 21h22M6 17q10-17 20 0M10 13v8m12-8v8m-6-12v12"/></svg></h1>
   <nav>
     <button data-tab="debug" class="active">对话</button>
-    <button data-tab="config">配置</button>
-    <button data-tab="peers" title="接入其他 bridge：配对后两边的站点互相可见、可互发">节点</button>
-    <button data-tab="status" title="上面：relay / 标签页；下面：日志 | 调用记录">诊断</button>
+    <button data-tab="settings">设置</button>
   </nav>
   <div class="tools">
-    <span id="ver" title="版本"><span class="ring"></span><span class="vdot"></span><span class="vtxt">v?</span></span>
-    <button class="hint" id="uptime" title="查看连接状态与诊断"><span class="dot" id="hdot"></span><span id="runtime">连接中</span></button>
-    <button class="icon" id="notifyBtn" title="开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0M12 3V2"/></svg></button>
-    <button class="icon" id="themeBtn" aria-label="切换明暗主题"></button>
+    <button id="statusBtn" title="连接状态" aria-haspopup="menu" aria-expanded="false"><span class="dot" id="hdot"></span><span id="runtime">连接中</span><span id="verDot" hidden title="有新版本"></span></button>
+    <div id="sysMenu" role="menu" hidden>
+      <button class="mi" id="ver" role="menuitem" title="版本"><span class="ring"></span><span class="vtxt">v?</span><span class="mi-hint" id="verHint">检查更新</span></button>
+      <button class="mi" id="menuDiag" role="menuitem">诊断<span class="mi-hint">relay · 标签页 · 日志</span></button>
+      <div class="mi-sep"></div>
+      <button class="mi" id="notifyBtn" role="menuitem" title="开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0M12 3V2"/></svg>浏览器通知<span class="mi-hint" id="notifyState"></span></button>
+      <button class="mi" id="themeBtn" role="menuitem" aria-label="切换明暗主题"></button>
+      <button class="mi" id="collapseToggle" type="button" role="menuitemcheckbox" aria-label="启用长消息折叠" aria-pressed="false" title="长消息折叠：关闭（默认展开）">长消息折叠<span class="mi-hint" id="collapseState"></span></button>
+    </div>
   </div>
 </header>
 
@@ -507,47 +553,69 @@
 
 <main>
 
-  <section class="tab" id="tab-peers">
-    <div class="cards">
-      <div class="card w4">
-        <h3>本节点</h3>
-        <div class="mono" id="fedNode">…</div>
-        <div class="hint" style="margin-top:6px">其他 bridge 在它的「节点」页输入本机地址 <code id="fedAddr">?</code> 配对。</div>
-        <div class="hint" style="margin-top:8px">访问令牌（控制台和 API 的密码）<code id="fedToken" class="tok" title="点击复制">…</code></div>
+  <section class="tab" id="tab-settings">
+   <div class="settings">
+    <div class="setnav" role="navigation" aria-label="设置分区">
+      <button data-set="set-driver" class="active">驱动与连接</button>
+      <button data-set="set-peers">节点配对</button>
+      <button data-set="set-diag">诊断</button>
+      <button data-set="set-about">关于与更新</button>
+    </div>
+    <div class="setbody">
+    <div class="setsec" id="set-driver">
+      <h2>驱动与连接</h2>
+      <div class="form" id="cfgform"></div>
+      <div class="cfg-actions">
+        <button class="act" id="saveRestartBtn" title="保存配置后重启 hub，使 driver / CDP / 端口等改动生效">保存并重启 hub</button>
+        <button class="ghost" id="saveBtn" title="只保存，不重启">保存</button>
+        <button class="ghost" id="restartBtn" title="不保存，直接重启 hub">重启 hub</button>
+        <span class="hint" id="cfgmsg"></span>
       </div>
-      <div class="card w4">
-        <h3>接入其他 bridge</h3>
-        <p class="hint">输入对方的 <code>ip:port</code>，这里会显示一个 6 位 PIN；到对方的「节点」页输入这个 PIN 并确认，两边就配对了。</p>
-        <div class="frow"><input id="peerAddr" type="text" placeholder="192.168.1.5:3220" autocomplete="off" spellcheck="false"><button class="primary" id="peerPairBtn">生成 PIN</button></div>
-        <div id="pairPin" class="pinbox" hidden><span class="hint">PIN</span><code id="pinText"></code><span class="hint" id="pinTtl"></span><button class="ghost sm" id="pinCancel">取消</button></div>
-      </div>
-      <div class="card w4">
-        <h3>接受配对</h3>
-        <p class="hint">对方已经输入了本机地址并拿到了 PIN？在这里输入那个 PIN，确认后两边的站点互相可见、可以互发。<b>确认前请认准来源</b>——配对后对方能读写你浏览器里的 muse / hark 会话。</p>
-        <div class="frow"><input id="peerJoinAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><input id="peerPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="PIN" autocomplete="off" aria-label="配对 PIN"><button class="primary" id="peerJoinBtn" disabled>确认配对</button></div>
-      </div>
-      <div class="card w12">
-        <h3>已配对的 bridge<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">断开是双向的：对方那边也会看不到你</span></h3>
-        <table id="peers"><thead><tr><th>名称</th><th>版本</th><th>节点</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
+      <p class="hint cfgpathline">配置文件 <code id="cfgpath"></code></p>
+    </div>
+    <div class="setsec" id="set-peers">
+      <h2>节点配对</h2>
+      <p class="hint setlead">本节点 <span class="mono" id="fedNode">…</span> · 地址 <code id="fedAddr">?</code> · 访问令牌 <code id="fedToken" class="tok" title="点击复制">…</code></p>
+      <h3>接入其他 bridge</h3>
+      <p class="hint">输入对方 <code>ip:port</code> 生成 6 位 PIN，到对方的设置页输入确认。</p>
+      <div class="frow"><input id="peerAddr" type="text" placeholder="192.168.1.5:3220" autocomplete="off" spellcheck="false"><button class="primary" id="peerPairBtn">生成 PIN</button></div>
+      <div id="pairPin" class="pinbox" hidden><span class="hint">PIN</span><code id="pinText"></code><span class="hint" id="pinTtl"></span><button class="ghost sm" id="pinCancel">取消</button></div>
+      <h3>接受配对</h3>
+      <p class="hint">输入对方给的 PIN 确认。<b>确认前请认准来源</b>——配对后对方能读写你浏览器里的 muse / hark 会话。</p>
+      <div class="frow"><input id="peerJoinAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><input id="peerPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="PIN" autocomplete="off" aria-label="配对 PIN"><button class="primary" id="peerJoinBtn" disabled>确认配对</button></div>
+      <h3>已配对</h3>
+      <table id="peers"><thead><tr><th>名称</th><th>版本</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
+      <p class="hint">断开是双向的：对方那边也会看不到你。</p>
+    </div>
+    <div class="setsec" id="set-diag">
+      <h2>诊断</h2>
+      <h3>Hub</h3>
+      <div id="relay" class="mono">…</div>
+      <h3>标签页</h3>
+      <table id="tabs"><thead><tr><th>标签页</th><th>标签组</th><th>选项</th><th>地址</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="diag">
+        <div class="pane"><div class="ph">日志<button class="ghost sm" id="clearLogs" title="清空这里的显示（Hub 日志文件不受影响）">清空</button></div><div class="tabpane" id="logs"></div></div>
+        <div class="pane"><div class="ph">调用记录<button class="ghost sm" id="clearTraces" title="清空这里的显示">清空</button></div><div class="tabpane" id="traces"></div></div>
       </div>
     </div>
-  </section>
-  <section class="tab" id="tab-status">
-    <div class="cards">
-      <div class="card w12"><h3>Hub</h3><div id="relay" class="mono">…</div><div class="hint" style="margin-top:6px;overflow-wrap:anywhere">配置文件：<code id="cfgpath"></code></div></div>
-      <div class="card w12"><h3>标签页<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">Hub 管着的站点标签页 + 浏览器里 relay 看得到的其他标签页（可远程关闭）</span></h3><table id="tabs"><thead><tr><th>标签页</th><th>Edge 标签组</th><th>选项</th><th>地址</th><th></th></tr></thead><tbody></tbody></table></div>
+    <div class="setsec" id="set-about">
+      <h2>关于与更新</h2>
+      <p class="hint setlead">agent-bridge <span id="aboutVer">…</span></p>
+      <div class="cfg-actions">
+        <button class="ghost" id="checkUpdateBtn">检查更新</button>
+        <a class="hint" id="aboutReleases" target="_blank" rel="noopener">发布说明</a>
+        <span class="hint" id="aboutMsg"></span>
+      </div>
     </div>
-    <div class="diag">
-      <div class="pane"><div class="ph">日志<button class="ghost sm" id="clearLogs" title="清空这里的显示（Hub 日志文件不受影响）">清空</button></div><div class="tabpane" id="logs"></div></div>
-      <div class="pane"><div class="ph">调用记录<span class="hint">Hub 对浏览器执行的操作</span><button class="ghost sm" id="clearTraces" title="清空这里的显示">清空</button></div><div class="tabpane" id="traces"></div></div>
     </div>
+   </div>
   </section>
 
   <section class="tab active" id="tab-debug">
     <div class="debug">
       <div id="sideResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整会话列表宽度（双击恢复默认）" tabindex="0" title="拖拽调整宽度，双击恢复默认"></div>
       <div class="col list">
-        <div class="listhead nodes" id="nodeTabs" role="tablist" aria-label="节点"><button class="icon" id="refreshTasks" title="刷新全部会话" aria-label="刷新会话"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.8 7M20 4v6h-6"/></svg></button></div>
+        <div class="listhead nodes" id="nodeTabs" role="tablist" aria-label="节点"></div>
         <label class="listsearch"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="taskSearch" type="search" placeholder="搜索会话或站点" autocomplete="off" aria-label="搜索会话或站点"></label>
         <div class="body" id="taskList"></div>
         <div class="listfoot"><span class="hint" id="tasksAt"></span></div>
@@ -559,17 +627,10 @@
           <button class="icon" id="backToList" title="返回会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg></button>
           <button class="icon" id="goHome" title="返回会话概览"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9H3zM9 20v-7h6v7"/></svg></button>
           <b id="taskTitle">会话概览</b>
-          <span class="hint" id="taskUrl"></span>
-          <button class="icon" id="collapseToggle" type="button" aria-label="启用长消息折叠" aria-pressed="false" title="长消息折叠：关闭（默认展开）"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h12M4 13h9M4 17h7M16 14l4 3-4 3"/></svg></button>
+          <span class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><button id="stopBtn" type="button" hidden title="停止当前回复">■ 停止</button></span>
         </div>
-        <div class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><span class="ameta"></span><button id="stopBtn" type="button" hidden title="停止当前回复">■ 停止</button></div>
         <div class="overview">
           <div class="launch">
-            <svg class="bridge" viewBox="0 0 260 82" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
-              <g stroke-opacity=".24"><path d="M46 60h168M69 68h36m8 0h44m8 0h26M95 76h37m8 0h21M20 48h18m185 0h17M64 28h16m99 0h18"/><circle cx="40" cy="31" r="3"/><circle cx="216" cy="22" r="2"/></g>
-              <path d="M57 54q73-81 146 0" stroke-width="2.4"/><path d="M76 36v18m18-30v30m18-39v39m18-41v41m18-39v39m18-30v30m18-18v18" stroke-opacity=".5"/>
-              <path d="M33 54h194M76 30v29m108-29v29" stroke-width="2.5"/><circle cx="76" cy="30" r="3" fill="currentColor"/><circle cx="184" cy="30" r="3" fill="currentColor"/>
-            </svg>
             <h2>继续对话</h2>
             <div id="quick"><div class="hint">正在读取会话…</div></div>
           </div>
@@ -586,19 +647,6 @@
           </div>
         </div>
       </div>
-    </div>
-  </section>
-  <section class="tab" id="tab-config">
-    <div class="card">
-      <h3>config.yaml</h3>
-      <div class="form" id="cfgform"></div>
-      <div style="margin-top:12px;display:flex;gap:8px;align-items:center">
-        <button class="act" id="saveBtn">保存</button>
-        <button class="act" id="saveRestartBtn" title="保存配置后重启 hub，使 driver / CDP / 端口等改动生效">保存并重启 hub</button>
-        <button class="ghost" id="restartBtn" title="不保存，直接重启 hub">重启 hub</button>
-        <span class="hint" id="cfgmsg"></span>
-      </div>
-      <details style="margin-top:10px"><summary class="hint">原始 YAML（只读）</summary><pre id="rawyaml" class="mono" style="white-space:pre-wrap"></pre></details>
     </div>
   </section>
 </main>
@@ -636,7 +684,7 @@
   const applyTheme = () => {
     if (theme === 'system') delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = theme;
-    themeBtn.innerHTML = THEME_ICON[theme];
+    themeBtn.innerHTML = THEME_ICON[theme] + '主题<span class="mi-hint">' + THEME_LABEL[theme] + '</span>';
     const next = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
     themeBtn.title = '主题：' + THEME_LABEL[theme] + '（点击切换至' + THEME_LABEL[next] + '）';
     themeBtn.setAttribute('aria-label', themeBtn.title);
@@ -691,9 +739,32 @@
   const stick = (el) => { if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) el.scrollTop = el.scrollHeight; };
   const ago = (s) => s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h ' + Math.round((s % 3600) / 60) + 'm';
 
-  // ---- tabs ----
+  // ---- top-level: 对话 / 设置. Settings is one scroll page with a quiet sub-nav; sections stay
+  // reachable by anchor so deep links (node "+", status menu) land on the right one. ----
   const tabs = document.querySelectorAll('nav button');
-  tabs.forEach((b) => b.onclick = () => { tabs.forEach((x) => x.classList.toggle('active', x === b)); document.querySelectorAll('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + b.dataset.tab)); if (b.dataset.tab === 'config') loadConfig(); if (b.dataset.tab === 'peers') loadPeers(); });
+  function showTab(name, anchor) {
+    tabs.forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
+    document.querySelectorAll('section.tab').forEach((sec) => sec.classList.toggle('active', sec.id === 'tab-' + name));
+    if (name === 'settings') {
+      loadConfig(); loadPeers();
+      if (anchor) requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({ block: 'start' }));
+    }
+  }
+  tabs.forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+  document.querySelectorAll('.setnav button').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('.setnav button').forEach((x) => x.classList.toggle('active', x === b));
+    document.getElementById(b.dataset.set)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  // Status dot menu: version/update, diagnostics, notify, theme, long-message collapse — everything
+  // that used to crowd the header lives here; the dot alone stays visible (red + text when broken).
+  { const btn = $('#statusBtn'), menu = $('#sysMenu');
+    const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+    btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', String(!menu.hidden)); };
+    document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) close(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { close(); btn.focus(); } });
+    $('#menuDiag').onclick = () => { close(); showTab('settings', 'set-diag'); };
+    menu.addEventListener('click', (e) => { if (e.target.closest('#ver')) close(); });
+  }
 
   let status = null;
   let fedInfo = null; // { node, peers } from /api/fed/peers
@@ -732,8 +803,7 @@
       if (offline) el.title += '（离线' + (r?.error ? '：' + r.error : '') + '）';
       bar.appendChild(el);
     }
-    const add = document.createElement('button'); add.className = 'ntab addnode'; add.title = '接入其他 bridge'; add.setAttribute('aria-label', '接入其他 bridge'); add.innerHTML = '<span class="nico">' + ICON_ADD + '</span>'; add.onclick = () => document.querySelector('nav button[data-tab="peers"]').click(); bar.appendChild(add);
-    const rf = $('#refreshTasks'); if (rf) bar.appendChild(rf);
+    const add = document.createElement('button'); add.className = 'ntab addnode'; add.title = '接入其他 bridge'; add.setAttribute('aria-label', '接入其他 bridge'); add.innerHTML = '<span class="nico">' + ICON_ADD + '</span>'; add.onclick = () => showTab('settings', 'set-peers'); bar.appendChild(add);
   }
   let lastCurrentKey = '';
   const currentName = (site) => { const c = status?.current?.[site]; return c && c.name ? c.name : ''; };
@@ -813,11 +883,11 @@
   }
   function renderAgentBar() {
     const bar = $('#agentBar'); if (!bar) return;
-    const dot = bar.querySelector('.adot'), st = bar.querySelector('.astate'), dur = bar.querySelector('.adur'), meta = bar.querySelector('.ameta');
+    const dot = bar.querySelector('.adot'), st = bar.querySelector('.astate'), dur = bar.querySelector('.adur');
     const relayTxt = !status ? 'relay …' : status.relay?.connected ? 'relay 已连接' : 'relay 未连接';
     if (!selected) {
       dot.className = 'adot ' + (status?.relay?.connected ? 'idle' : 'offline');
-      setText(st, '未选择会话'); setText(dur, ''); setText(meta, relayTxt); paintStop(null, '');
+      setText(st, '未选择会话'); setText(dur, ''); bar.title = relayTxt; paintStop(null, '');
       agentSince = { key: '', at: Date.now() };
       return;
     }
@@ -828,15 +898,14 @@
     dot.className = 'adot ' + a.kind;
     setText(st, a.label);
     st.title = siteName(site) + ' · ' + a.label;
-    setText(dur, fmtDur(Date.now() - agentSince.at));
+    setText(dur, a.kind === 'busy' || a.kind === 'await' ? fmtDur(Date.now() - agentSince.at) : '');
     const ping = status?.lastPing?.[site];
     const pingTxt = ping ? '心跳 ' + ago(Math.max(0, Date.now() / 1000 - ping)) + '前' : '心跳 —';
     const cur = status?.current?.[site]?.name || selected.name;
     paintStop(site, a.kind);
     const node = nodeOf(site);
     const connTxt = node ? peerName(node) + (peerOffline(site) ? ' 离线' : ' 在线') : relayTxt;
-    setText(meta, [connTxt, pingTxt, cur].filter(Boolean).join(' · '));
-    meta.title = meta.textContent;
+    bar.title = [siteName(site), connTxt, pingTxt, cur].filter(Boolean).join(' · ');
   }
 
   $('#stopBtn').onclick = async () => {
@@ -915,8 +984,6 @@
   let listVersion = 0;
   async function loadTasks(refresh) {
     const version = ++listVersion;
-    const button = $('#refreshTasks');
-    button.disabled = true;
     $('#tasksAt').textContent = '正在读取会话…';
     try {
       const cached = await api('GET', '/api/tasks?cached=1');
@@ -928,9 +995,10 @@
         const groups = Object.values(taskLists);
         const waiting = groups.filter(g => g.loading).length;
         const failed = groups.filter(g => g.error).length;
-        overviewHint = waiting ? '正在读取会话…' : failed ? '读取失败，请刷新会话列表' : '暂无可打开的会话';
+        overviewHint = waiting ? '正在读取会话…' : failed ? '会话读取失败，稍后会自动重试' : '暂无可打开的会话';
         $('#tasksAt').textContent = waiting ? '正在更新 ' + waiting + ' 个站点…' :
-          failed ? failed + ' 个站点读取失败' : '更新于 ' + hm(Date.now());
+          failed ? failed + ' 个站点读取失败' : '';
+        $('#tasksAt').title = '更新于 ' + hm(Date.now());
         // A selected remote task whose peer was unpaired: drop the selection so the overview repaints.
         if (selected && nodeOf(selected.site) && !taskLists[selected.site] && !pending.includes(selected.site)) { selected = null; localStorage.removeItem(LS.chat); }
         renderTasks();
@@ -960,9 +1028,9 @@
       }));
     } catch (e) {
       $('#tasksAt').textContent = '读取失败：' + e.message;
-      overviewHint = '读取失败，请刷新会话列表';
+      overviewHint = '会话读取失败，稍后会自动重试';
       renderOverview();
-    } finally { if (version === listVersion) button.disabled = false; }
+    } finally {}
   }
   // Reuse the sidebar's site + task references. Never navigate on behalf of an overview refresh.
   function renderOverview() {
@@ -1058,7 +1126,6 @@
     renderNodeTabs();
   }
   $('#taskSearch').addEventListener('input', renderTasks);
-  $('#refreshTasks').onclick = () => loadTasks(true);
   loadTasks(false);
 
   // ---- task management (rename / archive / delete, done on the site itself through the hub) ----
@@ -1180,9 +1247,7 @@
     if (!selected) return;
     const t = selected;
     $('#taskTitle').textContent = t.name;
-    $('#taskTitle').title = t.name;
-    $('#taskUrl').textContent = siteName(t.site);
-    $('#taskUrl').title = tx.url || '';
+    $('#taskTitle').title = t.name + ' · ' + siteName(t.site) + (tx.url ? '\n' + tx.url : '');
     // Same messages, same flags => keep the DOM (and the user's selection); only the live typing label may move.
     const aw = tx.showing ? awaiting.get(chatKeyOf(t)) : null;
     const typing = showTyping(aw);
@@ -1375,6 +1440,7 @@
     collapseToggle.setAttribute('aria-pressed', String(collapseEnabled));
     collapseToggle.setAttribute('aria-label', collapseEnabled ? '关闭长消息折叠' : '启用长消息折叠');
     collapseToggle.title = '长消息折叠：' + state;
+    const cs = $('#collapseState'); if (cs) cs.textContent = collapseEnabled ? '开' : '关';
   };
   paintCollapseToggle();
   collapseToggle.onclick = () => {
@@ -1473,7 +1539,6 @@
     document.body.classList.remove('show-tx');
     $('.col.tx').classList.add('home');
     $('#taskTitle').textContent = '会话概览'; $('#taskTitle').title = '';
-    $('#taskUrl').textContent = $('#taskUrl').title = '';
     renderAgentBar();
     renderChatTabs();
     renderTasks();
@@ -1722,14 +1787,12 @@
     const list = peers();
     if (nodeSel !== 'local' && !list.some((p) => p.node === nodeSel)) { nodeSel = 'local'; localStorage.setItem('agent_bridge_node', 'local'); }
     renderNodeTabs();
-    const header = document.querySelector('nav button[data-tab="peers"]');
-    header.textContent = list.length ? '节点 · ' + list.length : '节点';
-    header.classList.toggle('paired', !!list.length);
-    setText($('#fedNode'), fedInfo?.node ? fedInfo.node.name + '  (' + fedInfo.node.id + ')' : '…');
+    setText($('#fedNode'), fedInfo?.node ? fedInfo.node.name : '…');
+    $('#fedNode').title = fedInfo?.node ? '节点 id ' + fedInfo.node.id : '';
     setText($('#fedAddr'), location.hostname + ':' + location.port);
     const tok = $('#fedToken'); if (tok.__text !== TOKEN) { tok.__text = TOKEN; tok.textContent = TOKEN ? (TOKEN.slice(0, 6) + '…' + TOKEN.slice(-4)) : '（未设置）'; }
     if (!tok.__wired) { tok.__wired = true; tok.onclick = async () => { const ok = await copyText(TOKEN); toast(ok ? '已复制令牌' : '复制失败', ok ? undefined : 'error'); }; }
-    setHtml($('#peers tbody'), list.map((p) => { const r = status?.remote?.[p.node]; const ver = r?.online ? (r.version ? 'v' + r.version : '—') : '离线'; const old = r?.online && r.version && status?.version?.latest && r.version !== status.version.latest; return `<tr><td>${esc(p.name)}</td><td class="mono">${esc(ver)}${old ? ' <span class="hint">→ v' + esc(status.version.latest) + '</span>' : ''}</td><td class="mono">${esc(p.node)}</td><td class="mono">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td>${r?.online ? `<button class="ghost sm" data-peerupdate="${esc(p.node)}">升级</button> ` : ''}<button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`; }).join('') || '<tr><td colspan=6 class="hint">还没有配对的 bridge</td></tr>');
+    setHtml($('#peers tbody'), list.map((p) => { const r = status?.remote?.[p.node]; const ver = r?.online ? (r.version ? 'v' + r.version : '—') : '离线'; const old = r?.online && r.version && status?.version?.latest && r.version !== status.version.latest; return `<tr><td>${esc(p.name)}</td><td class="mono">${esc(ver)}${old ? ' <span class="hint">→ v' + esc(status.version.latest) + '</span>' : ''}</td><td class="mono" title="节点 id ${esc(p.node)}">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td>${r?.online ? `<button class="ghost sm" data-peerupdate="${esc(p.node)}">升级</button> ` : ''}<button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`; }).join('') || '<tr><td colspan=5 class="hint">还没有配对的 bridge</td></tr>');
     $('#peers tbody').querySelectorAll('[data-unpair]').forEach((b) => b.onclick = () => unpairPeer(b.dataset.unpair));
     $('#peers tbody').querySelectorAll('[data-peerupdate]').forEach((b) => b.onclick = async () => { b.disabled = true; b.textContent = '升级中…'; try { const r = await api('POST', '/api/fed/update', { node: b.dataset.peerupdate }); toast('远程节点正在升级到 v' + r.installing + '，稍后刷新'); } catch (e) { toast('远程升级失败：' + e.message, 'error'); b.disabled = false; b.textContent = '升级'; } });
     // A pending PIN issued on the OTHER side is typed here: the address box is what the user typed for the peer.
@@ -1743,7 +1806,7 @@
   $('#peerPairBtn').onclick = async () => {
     const addr = $('#peerAddr').value.trim(); if (!addr) { $('#peerAddr').focus(); return; }
     const b = $('#peerPairBtn'); b.disabled = true;
-    try { const r = await api('POST', '/api/fed/pair', { addr }); fedInfo = { ...(fedInfo || {}), pin: r.pin, pinUntil: Date.now() + (r.ttlSec || 300) * 1000 }; renderPeers(); toast('PIN 已生成，到 ' + r.addr + ' 的「节点」页输入它'); }
+    try { const r = await api('POST', '/api/fed/pair', { addr }); fedInfo = { ...(fedInfo || {}), pin: r.pin, pinUntil: Date.now() + (r.ttlSec || 300) * 1000 }; renderPeers(); toast('PIN 已生成，到 ' + r.addr + ' 的设置页输入它'); }
     catch (e) { toast('生成 PIN 失败：' + e.message, 'error'); }
     finally { b.disabled = false; }
   };
@@ -1774,7 +1837,9 @@
       noteTabActivity(s); renderChatTabs();
       renderAgentBar();
       $('#hdot').className = 'dot ' + (s.relay?.connected ? 'ok' : 'err');
-      $('#runtime').textContent = (s.relay?.connected ? '已连接' : '未连接') + ' · ' + ago(s.uptimeSec);
+      $('#statusBtn').classList.toggle('bad', !s.relay?.connected);
+      $('#runtime').textContent = s.relay?.connected ? '' : '未连接';
+      $('#statusBtn').title = (s.relay?.connected ? '已连接' : 'relay 未连接') + ' · 运行 ' + ago(s.uptimeSec);
       paintVersion(s.version);
       // Persistent banner while a site page sits on a login screen (heartbeat ping: no composer + login URL).
       { const auth = Object.keys(s.authRequired || {}).filter((k) => s.authRequired[k]);
@@ -1792,7 +1857,7 @@
         if (tabsChanged) for (const b of document.querySelectorAll('#tabs button[data-close]')) b.onclick = async () => { b.disabled = true; try { await api('POST', '/api/tabs/close', { tab: Number(b.dataset.close) }); b.textContent = '已关闭'; loadStatus(); } catch (e) { b.disabled = false; b.textContent = '失败：' + e.message; } }; }
       const ckey = JSON.stringify([s.sites, s.current || {}, s.blocked || {}, s.activity || {}, s.authRequired || {}, s.caps || {}, Object.entries(s.remote || {}).map(([k, v]) => [k, !!v.online]), !!s.relay?.connected]);
       if (ckey !== lastCurrentKey) { lastCurrentKey = ckey; renderTasks(); }
-    } catch (e) { $('#hdot').className = 'dot err'; $('#runtime').textContent = '状态读取失败：' + e.message; status = null; renderAgentBar(); renderChatTabs(); }
+    } catch (e) { $('#hdot').className = 'dot err'; $('#statusBtn').classList.add('bad'); $('#runtime').textContent = '状态读取失败'; $('#statusBtn').title = '状态读取失败：' + e.message; status = null; renderAgentBar(); renderChatTabs(); }
   }
   setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 2000); loadStatus();
 
@@ -1804,6 +1869,10 @@
     const el = $('#ver'), bar = $('#updatebar');
     const up = !!v.newer, busy = !!v.checking || !!v.installing;
     el.querySelector('.vtxt').textContent = (v.installing ? '更新中… ' : '') + 'v' + v.current + (up ? ' → v' + v.latest : '');
+    $('#verHint').textContent = up ? '下载并重启' : '检查更新';
+    $('#verDot').hidden = !up;
+    setText($('#aboutVer'), 'v' + v.current + (up ? '，新版本 v' + v.latest + ' 可用' : v.error ? '（检查更新失败：' + v.error + '）' : '，已是最新'));
+    const ar = $('#aboutReleases'); if (ar && v.releases) ar.href = v.releases;
     el.classList.toggle('up', up); el.classList.toggle('busy', busy);
     el.title = up ? '有新版本 v' + v.latest + '（点击下载并重启）' : (v.error ? '检查更新失败：' + v.error : '当前版本 v' + v.current + (v.checkedAt ? '（' + ago((Date.now() - v.checkedAt) / 1000) + '前检查）' : ''));
     bar.classList.toggle('show', up || !!v.installing);
@@ -1823,7 +1892,7 @@
   $('#ver').onclick = () => { if (versionInfo?.newer) installUpdate(); else checkVersion(); };
   $('#updateNow').onclick = installUpdate;
   setInterval(() => { if (document.visibilityState === 'visible') checkVersion(); }, 6 * 3600 * 1000);
-  $('#uptime').onclick = () => document.querySelector('nav button[data-tab="status"]').click();
+  $('#checkUpdateBtn').onclick = async () => { $('#aboutMsg').textContent = '检查中…'; await checkVersion(); $('#aboutMsg').textContent = versionInfo?.newer ? '有新版本，点顶部更新条安装' : '已是最新'; };
 
   // ---- SSE: logs, traces (top tabs), live replies for the selected task ----
   const traceEl = $('#traces'), logEl = $('#logs');
@@ -1848,7 +1917,7 @@
   { const b = $('#notifyBtn');
     if (!('Notification' in window) || !Notification.requestPermission) b.style.display = 'none';
     else {
-      const paint = () => { const on = Notification.permission === 'granted'; b.classList.toggle('on', on); b.title = on ? '浏览器通知已开启（页面在后台时弹系统通知）' : '开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知'; };
+      const paint = () => { const on = Notification.permission === 'granted'; b.classList.toggle('on', on); const ns = $('#notifyState'); if (ns) ns.textContent = on ? '开' : '关'; b.title = on ? '浏览器通知已开启（页面在后台时弹系统通知）' : '开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知'; };
       paint();
       b.onclick = async () => {
         if (Notification.permission === 'granted') { toast('浏览器通知已开启；要关闭请在地址栏的站点设置里撤销权限'); return; }
@@ -1898,36 +1967,49 @@
   // ---- config ----
   // [path, label, type, opts, meta] — meta: {def: 缺省值（渲染/checkbox 用）, ph: 占位提示,
   // optional: 空值不写入 config（删除该键，回到程序缺省）}
+  // [path, label, type, opts, meta, group] — rendered under group headings; 高级 starts folded.
   const FIELDS = [
-    ['driver', '驱动模式', 'select', ['browse', 'cdp'], { def: 'browse' }],
-    ['cdp.port', 'CDP 调试端口', 'number', null, { ph: '9222（默认）', optional: true }],
-    ['cdp.profileDir', 'CDP profile 目录', 'text', null, { ph: '默认 %LOCALAPPDATA%\\agent-bridge\\edge-cdp-profile', optional: true }],
-    ['cdp.exePath', 'CDP 浏览器 exe', 'text', null, { ph: '空 = 自动找 Edge', optional: true }],
-    ['cdp.autoLaunch', 'CDP 自动拉起浏览器', 'checkbox', null, { def: true }],
-    ['cdp.startMinimized', 'CDP 窗口最小化启动', 'checkbox', null, { def: false }],
-    ['tracker.pollMs', '轮询间隔 ms', 'number'],
-    ['tracker.quietPolls', '完成判定静默次数', 'number'],
-    ['tracker.timeoutMs', '最长等待 ms', 'number'],
-    ['web.port', '控制台端口', 'number'],
-    ['web.releaseRepo', '自更新仓库（owner/repo，空=上游）', 'text'],
+    ['driver', '驱动模式', 'select', ['browse', 'cdp'], { def: 'browse' }, '驱动模式'],
+    ['cdp.port', 'CDP 调试端口', 'number', null, { ph: '9222（默认）', optional: true }, 'CDP'],
+    ['cdp.profileDir', 'CDP profile 目录', 'text', null, { ph: '默认 %LOCALAPPDATA%\\agent-bridge\\edge-cdp-profile', optional: true }, 'CDP'],
+    ['cdp.exePath', 'CDP 浏览器 exe', 'text', null, { ph: '空 = 自动找 Edge', optional: true }, 'CDP'],
+    ['cdp.autoLaunch', 'CDP 自动拉起浏览器', 'checkbox', null, { def: true }, 'CDP'],
+    ['cdp.startMinimized', 'CDP 窗口最小化启动', 'checkbox', null, { def: false }, 'CDP'],
+    ['web.port', '控制台端口', 'number', null, null, '控制台与更新'],
+    ['web.releaseRepo', '自更新仓库（owner/repo，空=上游）', 'text', null, null, '控制台与更新'],
+    ['tracker.pollMs', '轮询间隔 ms', 'number', null, null, '高级'],
+    ['tracker.quietPolls', '完成判定静默次数', 'number', null, null, '高级'],
+    ['tracker.timeoutMs', '最长等待 ms', 'number', null, null, '高级'],
   ];
   let cfg = null;
   const get = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
   const set = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); let t = o; for (const k of ks) { if (t[k] == null || typeof t[k] !== 'object') t[k] = {}; t = t[k]; } t[last] = v; };
   function renderForm() {
     const f = $('#cfgform'); f.innerHTML = '';
-    for (const [path, label, type, opts, meta] of FIELDS) {
+    let curGroup = null, groupBox = null;
+    for (const [path, label, type, opts, meta, group] of FIELDS) {
+      if (group !== curGroup) {
+        curGroup = group;
+        if (group === '高级') {
+          const d = document.createElement('details'); d.className = 'cfg-adv full';
+          const sum = document.createElement('summary'); sum.textContent = '高级（轮询与完成判定）'; d.appendChild(sum);
+          groupBox = document.createElement('div'); groupBox.className = 'form'; d.appendChild(groupBox); f.appendChild(d);
+        } else {
+          const h = document.createElement('div'); h.className = 'cfg-group full'; h.textContent = group; f.appendChild(h);
+          groupBox = f;
+        }
+      }
       const v = get(cfg, path);
       const l = document.createElement('label'); l.textContent = label; l.htmlFor = 'f_' + path;
-      if (type === 'select') { const s = document.createElement('select'); s.id = 'f_' + path; for (const o of (typeof opts === 'function' ? opts() : opts)) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === (v ?? (meta && meta.def))) op.selected = true; s.appendChild(op); } f.append(l, s); continue; }
+      if (type === 'select') { const s = document.createElement('select'); s.id = 'f_' + path; for (const o of (typeof opts === 'function' ? opts() : opts)) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === (v ?? (meta && meta.def))) op.selected = true; s.appendChild(op); } groupBox.append(l, s); continue; }
       const i = document.createElement('input'); i.id = 'f_' + path;
-      if (type === 'checkbox') { i.type = 'checkbox'; i.checked = v === undefined ? !!(meta && meta.def) : !!v; f.append(l, i); continue; }
+      if (type === 'checkbox') { i.type = 'checkbox'; i.checked = v === undefined ? !!(meta && meta.def) : !!v; groupBox.append(l, i); continue; }
       i.type = type === 'number' ? 'number' : 'text'; i.autocomplete = 'off';
       if (meta && meta.ph) i.placeholder = meta.ph;
       i.value = type === 'password' ? (v ? '********' + String(v).slice(-4) : '') : (Array.isArray(v) ? v.join(', ') : (v ?? ''));
-      f.append(l, i);
+      groupBox.append(l, i);
     }
-    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = '保存会写回 config.yaml 并保留未修改的其它字段。driver / CDP / 控制台端口改动需重启 hub 生效（用「保存并重启 hub」）；CDP 字段留空 = 用默认值。';
+    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = 'driver / CDP / 控制台端口改动需重启 hub 生效；CDP 字段留空 = 用默认值。';
     f.appendChild(note);
   }
   const del = (o, p) => { const ks = p.split('.'); const last = ks.pop(); let t = o; for (const k of ks) { if (t == null || typeof t !== 'object') return; t = t[k]; } if (t && typeof t === 'object') delete t[last]; };
@@ -1950,14 +2032,14 @@
     if (next.cdp && typeof next.cdp === 'object' && !Object.keys(next.cdp).length) delete next.cdp;
     return next;
   }
-  async function loadConfig() { try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
+  async function loadConfig() { try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
   async function save() {
     try {
       const next = collect();
       const r = await api('PUT', '/api/config', next);
       // PUT 只回 {ok, path}；重新读一份（带 mask 的）config 刷新表单，避免拿 undefined 渲染。
-      try { const g = await api('GET', '/api/config'); cfg = g.config; $('#rawyaml').textContent = JSON.stringify(g.config, null, 2); }
-      catch (_) { cfg = next; $('#rawyaml').textContent = JSON.stringify(next, null, 2); }
+      try { const g = await api('GET', '/api/config'); cfg = g.config; }
+      catch (_) { cfg = next; }
       renderForm();
       $('#cfgmsg').textContent = '已保存到 ' + r.path;
       loadStatus();
