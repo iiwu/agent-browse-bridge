@@ -24,6 +24,7 @@
     --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#eeece5; --mefg:#26251f; --them-bg:#ffffff; --them-line:#e7e5dd; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
   } }
   * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+  [hidden] { display:none !important; } /* display:grid/flex rules must not resurrect hidden controls (remote-mode settings/diag icons) */
   ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:var(--line); border-radius:8px; } ::-webkit-scrollbar-track { background:transparent; }
   ::selection { background:var(--acc); color:var(--accfg); }
   :focus-visible { outline:2px solid var(--acc); outline-offset:1px; }
@@ -589,6 +590,152 @@
   .pf-head label { display:flex; align-items:center; gap:10px; flex:1; }
   .pf-head input { flex:1; min-width:0; font-weight:600; }
   @media (max-width:820px) { .pf-card { grid-template-columns:1fr; } }
+
+  /* ---- mobile audit (v0.3.60): touch targets, iOS input zoom, overflow, safe areas.
+     Everything below is scoped to narrow / coarse-pointer / short-landscape viewports;
+     the desktop layout is untouched. ---- */
+  @media (max-width:820px) {
+    /* Header: node tabs shrink/scroll, tools never squeeze; notch-safe sides. */
+    header { padding-left:calc(10px + env(safe-area-inset-left, 0px)); padding-right:calc(10px + env(safe-area-inset-right, 0px)); gap:6px; }
+    .headnodes { flex:1 1 auto; }
+    header .tools { flex:none; display:flex; align-items:center; }
+    #logoBtn { width:38px; height:38px; display:grid; place-items:center; }
+    header button.icon, #statusBtn { min-width:38px; min-height:38px; justify-content:center; }
+    #statusBtn #runtime { max-width:26vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .ntab { height:38px; max-width:44vw; }
+    .ntab .nl { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .headnodes .addnode { width:38px; height:38px; }
+    .ntab .cnt, .ntab.off::after { font-size:12px; }
+    /* Update bar / banners / toasts wrap instead of overflowing. */
+    #updatebar { flex-wrap:wrap; padding:8px calc(12px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px)); }
+    #updatebar button { margin-left:0; flex:none; white-space:nowrap; }
+    #updatebar a { flex:none; white-space:nowrap; min-height:36px; display:inline-flex; align-items:center; }
+    .banner { flex-wrap:wrap; }
+    .banner button { margin-left:auto; min-height:36px; }
+    #notices { top:calc(52px + env(safe-area-inset-top, 0px)); right:calc(10px + env(safe-area-inset-right, 0px)); left:calc(10px + env(safe-area-inset-left, 0px)); width:auto; }
+    /* Session list */
+    .listsearch input { height:44px; }
+    .taskitem { min-height:44px; }
+    .taskitem .more, .taskitem .pin { width:36px; height:36px; flex-basis:36px; opacity:1; pointer-events:auto; }
+    .sitegroup .title { min-height:40px; }
+    .sitegroup .title .name { min-width:0; }
+    .sitegroup .title .astate { font-size:12px; }
+    .sitegroup .title .more { width:36px; height:36px; flex:0 0 36px; opacity:1; pointer-events:auto; }
+    .tag, .badge.off { font-size:12px; line-height:20px; }
+    .provider, .ctab .provider { font-size:12px; }
+    .cfg-group { font-size:12px; }
+    #set-peers .frow button.primary { padding:0 16px; font:inherit; font-size:14px; }
+    #tasksAt, .sitegroup .curhint { font-size:12px; }
+    .taskmenu { max-width:calc(100vw - 16px); }
+    .taskmenu button { min-height:42px; font-size:14px; padding:8px 12px; }
+    /* Overview rows: long site label ellipsizes instead of pushing the name out. */
+    .shortcut { min-height:50px; }
+    .shortcut small { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+    .shortcut .provider { font-size:12px; }
+    /* Chat tabs + mobile title row */
+    .ctab { min-height:38px; }
+    .ctab .cx { width:36px; height:36px; flex-basis:36px; }
+    .mhead { padding-left:calc(10px + env(safe-area-inset-left, 0px)); padding-right:calc(10px + env(safe-area-inset-right, 0px)); }
+    #backToList { width:40px; height:40px; place-items:center; }
+    #taskTitle { flex:1 1 auto; min-width:0; }
+    /* Conversation */
+    .txcol { padding-left:calc(10px + env(safe-area-inset-left, 0px)); padding-right:calc(10px + env(safe-area-inset-right, 0px)); }
+    .replyto { max-width:94%; }
+    .approval { padding:14px; }
+    .approval .opts button { min-height:42px; font-size:14px; }
+    .doccard-head { min-height:50px; padding:12px 14px; }
+    .doccard-body { padding:2px 14px 12px; }
+    .bubble.md pre, .bubble.md table { -webkit-overflow-scrolling:touch; }
+    .bubble.md th, .bubble.md td { white-space:nowrap; }
+    .row .meta, .daysep, .txcol .daysep, .txcol .timesep, .unreadsep { font-size:12px; }
+    .msgacts button { min-height:36px; padding:6px 12px; font-size:12.5px; }
+    .codecopy { min-height:36px; padding:7px 12px; font-size:12.5px; }
+    #aboutReleases { display:inline-flex; align-items:center; min-height:40px; }
+    .row .att .dl { min-height:36px; padding:6px 14px; font-size:12.5px; }
+    .loadmore { padding:14px 6px; font-size:13px; }
+    .typing { flex-wrap:wrap; }
+    .typing .live { max-width:60vw; }
+    #toBottom { min-height:40px; bottom:calc(96px + env(safe-area-inset-bottom, 0px)); right:calc(12px + env(safe-area-inset-right, 0px)); }
+    /* Composer: 40px buttons, attachment chips ellipsize, safe-area sides. */
+    .col .ft { padding-left:calc(10px + env(safe-area-inset-left, 0px)); padding-right:calc(10px + env(safe-area-inset-right, 0px)); }
+    .col .pending { padding-left:calc(10px + env(safe-area-inset-left, 0px)); padding-right:calc(10px + env(safe-area-inset-right, 0px)); }
+    .composer .cbtn { width:40px; height:40px; }
+    .col .pending .chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .col .pending .chip a { flex:none; display:inline-grid; place-items:center; width:32px; height:32px; }
+    /* Generic buttons / inputs: 16px fields stop iOS focus zoom. */
+    button.act, button.ghost, button.icon { min-height:40px; }
+    button.ghost.sm, button.choice { min-height:36px; padding:6px 12px; font-size:13px; }
+    input, select, textarea,
+    #set-peers input[type=text], #set-peers input[type=password],
+    .dlg input, .dlg textarea, .palette input { font-size:16px; }
+    .form input, .form select, .pf-card input[type=text], .pf-card input[type=number] { min-height:44px; width:100%; }
+    .pf-card input[type=checkbox] { width:22px; height:22px; min-height:22px; }
+    .pf-head .ghost.sm { flex:none; }
+    #set-peers .frow input, #set-peers .frow button { height:44px; }
+    #set-peers .frow .grow { flex-basis:100%; }
+    #set-peers details.legacy summary, .cfg-adv summary { padding:12px 0; font-size:14px; }
+    /* Settings: full-screen sheet follows the visual viewport (keyboard), safe areas. */
+    .set-modal { height:var(--vvh, 100dvh); }
+    .set-head { padding-top:calc(10px + env(safe-area-inset-top, 0px)); padding-left:calc(16px + env(safe-area-inset-left, 0px)); padding-right:calc(16px + env(safe-area-inset-right, 0px)); }
+    .set-head #settingsClose { width:40px; height:40px; }
+    .settings { padding-left:calc(16px + env(safe-area-inset-left, 0px)); padding-right:calc(16px + env(safe-area-inset-right, 0px)); }
+    .setbody { padding-bottom:calc(44px + env(safe-area-inset-bottom, 0px)); }
+    .setnav button { min-height:40px; font-size:14px; }
+    /* Node tables become wrapping rows instead of squeezing columns into vertical text. */
+    #set-peers table, #set-peers tbody { display:block; font-size:13px; }
+    #set-peers thead { display:none; }
+    #set-peers tr { display:flex; flex-wrap:wrap; align-items:center; gap:2px 12px; padding:8px 0; border-bottom:1px solid var(--line); }
+    #set-peers td { border:0; padding:2px 0; white-space:nowrap; }
+    #set-peers td:first-child { white-space:normal; overflow-wrap:anywhere; font-weight:600; }
+    #set-peers td:last-child { flex:1 1 100%; display:flex; gap:8px; flex-wrap:wrap; }
+    #accessLabel { flex:1 1 100%; }
+    .msgacts { top:-18px; }
+    /* Access-link rows: link takes its own full row, actions wrap below. */
+    #set-peers .linkrow { flex-wrap:wrap; padding:8px 0; border-bottom:1px solid var(--line); }
+    #set-peers .linkrow code { flex:1 1 100%; order:3; font-size:12px; }
+    /* Diagnostics drawer */
+    .diag-head { padding-top:calc(10px + env(safe-area-inset-top, 0px)); padding-left:calc(14px + env(safe-area-inset-left, 0px)); padding-right:calc(14px + env(safe-area-inset-right, 0px)); }
+    #diagClose { width:40px; height:40px; }
+    .diag-body { padding-left:calc(14px + env(safe-area-inset-left, 0px)); padding-right:calc(14px + env(safe-area-inset-right, 0px)); padding-bottom:calc(16px + env(safe-area-inset-bottom, 0px)); }
+    #tabs { display:block; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+    #tabs th, #tabs td { white-space:nowrap; }
+    .trace { font-size:12px; }
+    .pane .ph button { min-height:36px; }
+    /* Palette / dialogs / menus stay inside the visual viewport. */
+    .palette-back { padding-top:calc(10px + env(safe-area-inset-top, 0px)); padding-left:calc(10px + env(safe-area-inset-left, 0px)); padding-right:calc(10px + env(safe-area-inset-right, 0px)); }
+    .palette .plist { max-height:calc(var(--vvh, 100dvh) - 170px); }
+    .palette .pitem { min-height:46px; font-size:14.5px; }
+    .palette .pitem .ps, .palette .phint { font-size:12px; }
+    .dlg-back { padding:calc(12px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px)); box-sizing:border-box; }
+    .dlg { width:min(420px,100%); max-height:calc(var(--vvh, 100dvh) - 24px); overflow-y:auto; }
+    .dlg .row button { min-height:42px; font-size:14px; padding:9px 16px; }
+    #sysMenu { min-width:min(240px,calc(100vw - 16px)); max-width:calc(100vw - 16px); }
+    #sysMenu .mi { min-height:44px; font-size:14px; }
+    #sysMenu .mi-hint { font-size:12px; }
+    .lightbox { padding:calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+    .lightbox .lbx { width:42px; height:42px; top:calc(10px + env(safe-area-inset-top, 0px)); right:calc(10px + env(safe-area-inset-right, 0px)); }
+    .denied-card { margin:16px; padding:24px 20px; max-width:calc(100vw - 32px); overflow-wrap:anywhere; }
+    .overview { padding-left:calc(14px + env(safe-area-inset-left, 0px)); padding-right:calc(14px + env(safe-area-inset-right, 0px)); }
+  }
+  @media (pointer:coarse) {
+    .composer .cbtn { width:40px; height:40px; }
+    .taskitem .more, .taskitem .pin { width:36px; height:36px; flex-basis:36px; }
+    /* Wide-but-touch (landscape phones/tablets): header + node tabs stay tappable. */
+    header button.icon, #statusBtn { min-width:38px; min-height:38px; }
+    #logoBtn { width:38px; height:38px; display:grid; place-items:center; }
+    .ntab { height:38px; max-width:44vw; }
+    .ntab .nl { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .headnodes .addnode { width:38px; height:38px; }
+  }
+  /* Short landscape phones: reclaim vertical space. */
+  @media (max-height:500px) and (max-width:1000px) {
+    .overview { padding-top:14px; }
+    header { height:42px; }
+    .composer textarea { max-height:96px; }
+    .diag-body .pane { height:52vh; min-height:140px; }
+    .palette-back { padding-top:8px; }
+    .setsec { padding-bottom:20px; }
+  }
 </style>
 </head>
 <body>
@@ -917,7 +1064,7 @@
       if (offline) el.title += '（离线' + (r?.error ? '：' + r.error : '') + '）';
       bar.appendChild(el);
     }
-    const add = document.createElement('button'); add.className = 'ntab addnode'; add.title = '接入其他 bridge'; add.setAttribute('aria-label', '接入其他 bridge'); add.innerHTML = '<span class="nico">' + ICON_ADD + '</span>'; add.onclick = () => openSettings('set-peers'); bar.appendChild(add);
+    const add = document.createElement('button'); add.className = 'ntab addnode'; add.title = '接入其他 bridge'; add.setAttribute('aria-label', '接入其他 bridge'); add.innerHTML = '<span class="nico">' + ICON_ADD + '</span>'; add.onclick = () => openSettings('set-peers'); if (!REMOTE_MODE) bar.appendChild(add); // restricted identity has no settings to add nodes from
   }
   let lastCurrentKey = '';
   const currentName = (site) => { const c = status?.current?.[site]; return c && c.name ? c.name : ''; };
