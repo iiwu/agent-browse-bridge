@@ -529,7 +529,7 @@
       </div>
       <div class="card w12">
         <h3>已配对的 bridge<span class="hint" style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:8px">断开是双向的：对方那边也会看不到你</span></h3>
-        <table id="peers"><thead><tr><th>名称</th><th>节点</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
+        <table id="peers"><thead><tr><th>名称</th><th>版本</th><th>节点</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
       </div>
     </div>
   </section>
@@ -1735,8 +1735,9 @@
     setText($('#fedAddr'), location.hostname + ':' + location.port);
     const tok = $('#fedToken'); if (tok.__text !== TOKEN) { tok.__text = TOKEN; tok.textContent = TOKEN ? (TOKEN.slice(0, 6) + '…' + TOKEN.slice(-4)) : '（未设置）'; }
     if (!tok.__wired) { tok.__wired = true; tok.onclick = async () => { const ok = await copyText(TOKEN); toast(ok ? '已复制令牌' : '复制失败', ok ? undefined : 'error'); }; }
-    setHtml($('#peers tbody'), list.map((p) => `<tr><td>${esc(p.name)}</td><td class="mono">${esc(p.node)}</td><td class="mono">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td><button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`).join('') || '<tr><td colspan=5 class="hint">还没有配对的 bridge</td></tr>');
+    setHtml($('#peers tbody'), list.map((p) => { const r = status?.remote?.[p.node]; const ver = r?.online ? (r.version ? 'v' + r.version : '—') : '离线'; const old = r?.online && r.version && status?.version?.latest && r.version !== status.version.latest; return `<tr><td>${esc(p.name)}</td><td class="mono">${esc(ver)}${old ? ' <span class="hint">→ v' + esc(status.version.latest) + '</span>' : ''}</td><td class="mono">${esc(p.node)}</td><td class="mono">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td>${r?.online ? `<button class="ghost sm" data-peerupdate="${esc(p.node)}">升级</button> ` : ''}<button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`; }).join('') || '<tr><td colspan=6 class="hint">还没有配对的 bridge</td></tr>');
     $('#peers tbody').querySelectorAll('[data-unpair]').forEach((b) => b.onclick = () => unpairPeer(b.dataset.unpair));
+    $('#peers tbody').querySelectorAll('[data-peerupdate]').forEach((b) => b.onclick = async () => { b.disabled = true; b.textContent = '升级中…'; try { const r = await api('POST', '/api/fed/update', { node: b.dataset.peerupdate }); toast('远程节点正在升级到 v' + r.installing + '，稍后刷新'); } catch (e) { toast('远程升级失败：' + e.message, 'error'); b.disabled = false; b.textContent = '升级'; } });
     // A pending PIN issued on the OTHER side is typed here: the address box is what the user typed for the peer.
     const pin = $('#peerPin').value.trim(), addr = $('#peerJoinAddr').value.trim();
     $('#peerJoinBtn').disabled = !(/^\d{6}$/.test(pin) && addr);

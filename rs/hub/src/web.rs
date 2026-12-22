@@ -745,6 +745,24 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
         return jresp(StatusCode::OK, local_peer_status(&deps).await);
     }
     let body = serde_json::from_slice::<Value>(&read_body(req).await).unwrap_or(Value::Null);
+    if *method == Method::POST && op == "update" {
+        // Two callers: the console with {node} forwards to that peer; a paired peer (no node) asks
+        // THIS node to check + install its own latest release (its releaseRepo decides the source).
+        if console {
+            if let Some(node) = body["node"].as_str() {
+                return match fed.call_timeout(node, "POST", "fed/update", Some(json!({})), Some(std::time::Duration::from_secs(120))).await {
+                    Ok(v) => jresp(StatusCode::OK, v),
+                    Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
+                };
+            }
+        }
+        if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        let _ = deps.updater.check().await;
+        return match deps.updater.install().await {
+            Ok(v) => jresp(StatusCode::OK, json!({ "ok": true, "installing": v, "from": crate::update::CURRENT })),
+            Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
+        };
+    }
     if *method == Method::POST && op == "pair" {
         if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
         let Some(addr) = body["addr"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "addr required") };
@@ -899,6 +917,7 @@ fn normalize_remote(name: &str, node: &str, v: &Value) -> Value {
         "error": null,
         "fetchedAt": chrono::Local::now().timestamp_millis(),
         "heartbeatSeconds": v["heartbeatSeconds"],
+        "version": v["version"].as_str().map(|x| json!(x)).unwrap_or_else(|| v["version"]["current"].clone()),
         "activities": qualify_map(acts, node),
         "authRequired": qualify_map(&v["authRequired"], node),
         "lastPing": qualify_map(&v["lastPing"], node),
