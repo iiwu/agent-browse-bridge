@@ -244,7 +244,33 @@ pub async fn viewport_width(ctx: &AdapterContext, tab: &str) -> String {
 /// fetch its blob in-page (cookies/blob: URLs included), click through the site's preview when there is no
 /// direct URL, then pull the bytes back in base64 chunks and land them in a temp file. Shared by both
 /// adapters; the caller has already opened the task. First same-named attachment wins (name-only API).
+/// Close a preview dialog the download click may have opened (hark file preview, muse file
+/// preview). Left open, the modal makes the background inert/aria-hidden and the next send's
+/// composer focus fails (review #3). Only acts when a dialog is actually present, so a direct-URL
+/// download that never opened one is untouched. Best-effort: never fails the download.
+async fn close_preview_dialog(ctx: &AdapterContext) {
+    let probe = ctx.browse.eval(&ctx.tab_id, r#"(() => {
+      const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
+      if (!d) return 'none';
+      const btn = [...d.querySelectorAll('button')].find((b) => /^(close|关闭|dismiss)$/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
+      if (btn) { btn.click(); return 'closed'; }
+      return 'dialog';
+    })()"#).await;
+    if let Ok(v) = probe {
+        if v.as_str() == Some("dialog") {
+            let _ = ctx.browse.press(&ctx.tab_id, "body", "Escape").await;
+        }
+    }
+}
+
 pub async fn download_via_page(ctx: &AdapterContext, attachment_name: &str) -> Result<DownloadedFile> {
+    let r = download_via_page_inner(ctx, attachment_name).await;
+    // Success or failure: never leave the preview modal up for the next operation.
+    close_preview_dialog(ctx).await;
+    r
+}
+
+async fn download_via_page_inner(ctx: &AdapterContext, attachment_name: &str) -> Result<DownloadedFile> {
     async fn phase(ctx: &AdapterContext, name: &str, phase: &str, offset: usize) -> Result<Value> {
         let js = ctx.pages.render_with("_shared/download", &[("phase", phase.to_string()), ("name", name.to_string()), ("offset", offset.to_string())])?;
         let raw = ctx.browse.eval(&ctx.tab_id, &js).await?;

@@ -7,7 +7,7 @@ use crate::session::Sessions;
 use crate::session::TaskRef;
 use anyhow::Result;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -49,15 +49,31 @@ pub async fn serve(deps: Arc<WebDeps>, addr: SocketAddr, log: Arc<dyn Fn(String)
     }
 }
 
+fn bearer_of(req: &Request<Incoming>) -> &str {
+    req.headers().get("authorization").and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("")
+}
+
+/// Console token only (header or ?token=). Config read/write, restart and update are console-only:
+/// a paired peer token must not reach them — peer -> PUT config (cdp.exePath / releaseRepo) ->
+/// restart/update was a privilege chain into code execution on this node (review, security).
+fn console_authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> bool {
+    console_token_ok(&deps.token, bearer_of(req), query)
+}
+
+/// Pure core of console_authorized: only the console token itself passes — a peer token,
+/// however valid for the session surface, never does.
+fn console_token_ok(token: &str, bearer: &str, query: &str) -> bool {
+    if !token.is_empty() && bearer == token { return true; }
+    query.split('&').any(|kv| kv.split_once('=').is_some_and(|(k, v)| k == "token" && v == token))
+}
+
 fn authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> bool {
-    let h = req.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if let Some(t) = h.strip_prefix("Bearer ") {
-        if t == deps.token { return true; }
-        // A paired peer's token is as good as the console token: pairing is the user's explicit grant.
-        if deps.fed.peers().iter().any(|p| p.token == t) { return true; }
-    }
-    for kv in query.split('&') { if let Some((k, v)) = kv.split_once('=') { if k == "token" && v == deps.token { return true; } } }
-    false
+    if console_authorized(deps, req, query) { return true; }
+    // A paired peer's token works for the session/federation surface: pairing is the user's
+    // explicit grant for driving sites, not for reconfiguring or restarting this hub.
+    let t = bearer_of(req);
+    !t.is_empty() && deps.fed.peers().iter().any(|p| p.token == t)
 }
 
 fn json_resp(status: StatusCode, v: Value) -> Response<Full<Bytes>> {
@@ -174,8 +190,15 @@ fn encode_files_b64(paths: &[String]) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
-async fn read_body(req: Request<Incoming>) -> Vec<u8> {
-    req.into_body().collect().await.map(|c| c.to_bytes().to_vec()).unwrap_or_default()
+/// Hard cap on request bodies. filesB64 uploads top out at 64 MiB decoded (~85 MiB of JSON);
+/// 100 MiB leaves headroom while keeping a peer/console from OOMing the hub with one request.
+pub const MAX_BODY: usize = 100 * 1024 * 1024;
+
+/// Err(()) = over the cap (caller answers 413). Limited aborts the collect as soon as the cap is
+/// exceeded, so the oversized body is never fully buffered.
+async fn read_body(req: Request<Incoming>) -> Result<Vec<u8>, ()> {
+    Limited::new(req.into_body(), MAX_BODY).collect().await
+        .map(|c| c.to_bytes().to_vec()).map_err(|_| ())
 }
 
 type Boxed = http_body_util::combinators::BoxBody<Bytes, Infallible>;
@@ -242,6 +265,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         return Ok(jresp(StatusCode::OK, u.snapshot()));
     }
     if method == Method::POST && path == "/api/update" {
+        if !console_authorized(&deps, &req, &query) { return Ok(eresp(StatusCode::UNAUTHORIZED, "console token required")); }
         // Download the latest release and hand it to the supervisor, which swaps it in and restarts the hub.
         return Ok(match deps.updater.install().await {
             Ok(v) => jresp(StatusCode::OK, json!({ "ok": true, "installing": v, "note": "supervisor restarts the hub into the new version" })),
@@ -249,11 +273,12 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         });
     }
     if method == Method::POST && path == "/api/restart" {
+        if !console_authorized(&deps, &req, &query) { return Ok(eresp(StatusCode::UNAUTHORIZED, "console token required")); }
         // Console "save & restart": answer first, then exit so the supervisor relaunches the hub with the
-        // new config (driver/CDP/port changes only take effect at startup). The supervisor's relaunch
+        // new config (driver/CDP/port changes only take effect at startup). Console-only (above):
+        // a paired peer must not restart this hub. The supervisor's relaunch
         // delay for a long-running hub is ~10 s (existing backoff, unchanged). A hub started manually
-        // with --hub (no supervisor) will NOT come back on its own. Same authority as /api/config:
-        // behind authorized() above, not exposed to federation peers.
+        // with --hub (no supervisor) will NOT come back on its own.
         tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             std::process::exit(0);
@@ -331,14 +356,26 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         return Ok(jresp(StatusCode::OK, json!({ "items": items })));
     }
     if method == Method::GET && path == "/api/config" {
+        if !console_authorized(&deps, &req, &query) { return Ok(eresp(StatusCode::UNAUTHORIZED, "console token required")); }
         let cfg = std::fs::read_to_string(&deps.cfg_path).unwrap_or_default();
         let mut v: Value = serde_yaml::from_str(&cfg).unwrap_or(Value::Null);
         mask_secrets(&mut v);
         return Ok(jresp(StatusCode::OK, json!({ "path": deps.cfg_path, "config": v })));
     }
     if method == Method::PUT && path == "/api/config" {
-        let body = read_body(req).await;
-        let Ok(v) = serde_json::from_slice::<Value>(&body) else { return Ok(eresp(StatusCode::BAD_REQUEST, "bad json")) };
+        if !console_authorized(&deps, &req, &query) { return Ok(eresp(StatusCode::UNAUTHORIZED, "console token required")); }
+        let body = match read_body(req).await { Ok(b) => b, Err(()) => return Ok(eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")) };
+        let Ok(mut v) = serde_json::from_slice::<Value>(&body) else { return Ok(eresp(StatusCode::BAD_REQUEST, "bad json")) };
+        if let Some(repo) = v.pointer("/web/releaseRepo").and_then(|x| x.as_str()) {
+            if !repo.trim().is_empty() && !crate::update::valid_release_repo(repo.trim()) {
+                return Ok(eresp(StatusCode::BAD_REQUEST, "web.releaseRepo must be owner/repo"));
+            }
+        }
+        // The console round-trips the masked GET /api/config shape; a masked secret coming back
+        // means "unchanged", so restore the file's real value instead of persisting the mask
+        // (which broke the console/relay tokens on the next restart — review #4).
+        let old: Value = serde_yaml::from_str(&std::fs::read_to_string(&deps.cfg_path).unwrap_or_default()).unwrap_or(Value::Null);
+        restore_masked_secrets(&mut v, &old);
         let yaml = serde_yaml::to_string(&v).unwrap_or_default();
         if let Err(e) = std::fs::write(&deps.cfg_path, yaml) { return Ok(eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())); }
         return Ok(jresp(StatusCode::OK, json!({ "ok": true, "path": deps.cfg_path })));
@@ -347,7 +384,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         return Ok(jresp(StatusCode::OK, json!({ "channels": [] , "note": "IM channels are not part of the Rust hub yet" })));
     }
     if method == Method::POST && path == "/api/tabs/close" {
-        let body = read_body(req).await;
+        let body = match read_body(req).await { Ok(b) => b, Err(()) => return Ok(eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")) };
         let Ok(v) = serde_json::from_slice::<Value>(&body) else { return Ok(eresp(StatusCode::BAD_REQUEST, "bad json")) };
         let Some(tab) = v["tab"].as_i64() else { return Ok(eresp(StatusCode::BAD_REQUEST, "tab must be a numeric tab id")) };
         if tab <= 0 || deps.sites.iter().any(|(_, t, _)| t == &tab.to_string()) { return Ok(eresp(StatusCode::BAD_REQUEST, "refusing to close")); }
@@ -358,7 +395,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     // ---- session API ----
     if method == Method::POST && path.starts_with("/api/session/") {
         let op = path.trim_start_matches("/api/session/").to_string();
-        let body = read_body(req).await;
+        let body = match read_body(req).await { Ok(b) => b, Err(()) => return Ok(eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")) };
         // The console sends attachments as multipart/form-data (ref=<json>, text=, file=<binary>...);
         // everything else is JSON. Normalise multipart into the JSON shape, landing file parts in temp
         // files the send path uploads from (owned_files: deleted once the send finishes / after forwarding).
@@ -398,6 +435,17 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             for f in &owned_files { let _ = std::fs::remove_file(f); }
             return Ok(out);
         }
+        // Validate before the match so these 400s still clean up owned_files (early returns inside
+        // the match arms skipped the cleanup below — review, medium/low).
+        if op == "decide" && (v.get("messageId").and_then(|m| m.as_str()).unwrap_or("").is_empty()
+            || v.get("option").and_then(|m| m.as_str()).unwrap_or("").is_empty()) {
+            for f in &owned_files { let _ = std::fs::remove_file(f); }
+            return Ok(eresp(StatusCode::BAD_REQUEST, "site, name, messageId, option are required"));
+        }
+        if op == "rename" && v.get("newName").and_then(|m| m.as_str()).unwrap_or("").trim().is_empty() {
+            for f in &owned_files { let _ = std::fs::remove_file(f); }
+            return Ok(eresp(StatusCode::BAD_REQUEST, "newName is required"));
+        }
         let result: anyhow::Result<Value> = match op.as_str() {
             "open" => deps.sessions.open(&r).await.map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
             "read" => deps.sessions.read(&r).await.map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
@@ -413,7 +461,6 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             "decide" => {
                 let mid = v.get("messageId").and_then(|m| m.as_str()).unwrap_or("").to_string();
                 let opt = v.get("option").and_then(|m| m.as_str()).unwrap_or("").to_string();
-                if mid.is_empty() || opt.is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "site, name, messageId, option are required")); }
                 deps.sessions.decide(&r, &mid, &opt).await.map(|_| json!({"ok":true}))
             }
             // name = first message text (hark: empty gets a greeting; muse: empty leaves an empty side chat).
@@ -421,7 +468,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             "stop" => deps.sessions.stop(&r).await.map(|_| json!({"ok":true})),
             "rename" | "archive" | "delete" | "unarchive" => {
                 let res = match op.as_str() {
-                    "rename" => { let n = v.get("newName").and_then(|m| m.as_str()).unwrap_or("").to_string(); if n.trim().is_empty() { return Ok(eresp(StatusCode::BAD_REQUEST, "newName is required")); } deps.sessions.rename(&r, n.trim()).await }
+                    "rename" => { let n = v.get("newName").and_then(|m| m.as_str()).unwrap_or("").to_string(); deps.sessions.rename(&r, n.trim()).await }
                     "archive" => deps.sessions.archive(&r).await,
                     "unarchive" => deps.sessions.unarchive(&r).await,
                     _ => deps.sessions.remove(&r).await,
@@ -434,7 +481,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         return Ok(match result { Ok(v) if !v.is_null() => jresp(StatusCode::OK, v), Ok(_) => eresp(StatusCode::NOT_FOUND, "unknown session op"), Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()) });
     }
     if method == Method::POST && path == "/api/ask" {
-        let body = read_body(req).await;
+        let body = match read_body(req).await { Ok(b) => b, Err(()) => return Ok(eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")) };
         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let r = TaskRef { site: v["site"].as_str().unwrap_or("").into(), name: v["task"].as_str().unwrap_or("").into(), url: v["url"].as_str().map(String::from), full: None };
         let text = v["text"].as_str().unwrap_or("");
@@ -481,10 +528,10 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             resp.headers_mut().insert("allow", "POST".parse().unwrap());
             return Ok(resp);
         }
-        let body = read_body(req).await;
+        let body = match read_body(req).await { Ok(b) => b, Err(()) => return Ok(eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")) };
         let msg: Value = match serde_json::from_slice(&body) {
             Ok(v) => v,
-            Err(e) => return Ok(jresp(StatusCode::OK, json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } }))),
+            Err(e) => return Ok(jresp(StatusCode::BAD_REQUEST, json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } }))),
         };
         let out: Option<Value> = match crate::mcp::handle_message(&msg) {
             crate::mcp::Action::Reply(v) => Some(v),
@@ -765,10 +812,14 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
         if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
         return sse(deps, true);
     }
-    let body = serde_json::from_slice::<Value>(&read_body(req).await).unwrap_or(Value::Null);
+    let body = match read_body(req).await { Ok(b) => serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null), Err(()) => return eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large") };
     if *method == Method::POST && op == "update" {
         // Two callers: the console with {node} forwards to that peer; a paired peer (no node) asks
-        // THIS node to check + install its own latest release (its releaseRepo decides the source).
+        // THIS node to check + install its own latest release. Restricted form (review, security):
+        // the peer's body is ignored entirely — it cannot name a repo, version or asset; the source
+        // is this node's own validated web.releaseRepo, which only the console token can change
+        // (PUT /api/config is console-only). A peer can thus only trigger, at a time of its
+        // choosing, the same update this node would install from its own configured repo.
         if console {
             if let Some(node) = body["node"].as_str() {
                 return match fed.call_timeout(node, "POST", "fed/update", Some(json!({})), Some(std::time::Duration::from_secs(120))).await {
@@ -858,16 +909,58 @@ fn urldecode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Config keys whose values are credentials. releaseToken was missing here, so GET /api/config
+/// returned the GitHub token in plaintext (review #4); the suffix/substring rules cover the
+/// encryptKey/apiKey family and future additions of the same shape.
+fn is_secret_key(k: &str) -> bool {
+    const KEYS: &[&str] = &["appSecret", "clientSecret", "relayToken", "token", "releaseToken",
+        "encryptKey", "encryptionKey", "apiKey", "api_key", "secret", "password", "privateKey"];
+    if KEYS.contains(&k) { return true; }
+    let l = k.to_ascii_lowercase();
+    l.contains("secret") || l.contains("password") || l.ends_with("token") || l.ends_with("apikey")
+}
+
 fn mask_secrets(v: &mut Value) {
-    const KEYS: &[&str] = &["appSecret", "clientSecret", "relayToken", "token"];
     fn walk(v: &mut Value) {
         match v {
-            Value::Object(m) => { for (k, x) in m.iter_mut() { if KEYS.contains(&k.as_str()) { if let Some(s) = x.as_str() { if !s.is_empty() { *x = Value::String(format!("********{}", &s[s.len().saturating_sub(4)..])); } } } else { walk(x) } } }
+            Value::Object(m) => { for (k, x) in m.iter_mut() { if is_secret_key(k) { if let Some(s) = x.as_str() { if !s.is_empty() { *x = Value::String(format!("********{}", &s[s.len().saturating_sub(4)..])); } } } else { walk(x) } } }
             Value::Array(a) => a.iter_mut().for_each(walk),
             _ => {}
         }
     }
     walk(v);
+}
+
+/// A value in the masked shape mask_secrets produces (`********` + last 4). Seven-plus leading
+/// stars is the review's suggested test; a real secret literally starting with 7 stars would be
+/// treated as unchanged — acceptable, and the console never lets the user type one back.
+fn is_masked(s: &str) -> bool {
+    s.len() >= 7 && s.starts_with("*******")
+}
+
+/// PUT /api/config: wherever the incoming config carries a masked secret, restore the existing
+/// file's value (or drop the key when the file has none — persisting the mask itself is the bug).
+fn restore_masked_secrets(new: &mut Value, old: &Value) {
+    match (new, old) {
+        (Value::Object(nm), Value::Object(om)) => {
+            let masked: Vec<String> = nm.iter()
+                .filter(|(k, x)| is_secret_key(k) && x.as_str().is_some_and(is_masked))
+                .map(|(k, _)| k.clone()).collect();
+            for k in masked {
+                match om.get(&k) {
+                    Some(v) => { nm.insert(k, v.clone()); }
+                    None => { nm.remove(&k); }
+                }
+            }
+            for (k, x) in nm.iter_mut() {
+                if let Some(o) = om.get(k) { restore_masked_secrets(x, o); }
+            }
+        }
+        (Value::Array(na), Value::Array(oa)) => {
+            for (x, o) in na.iter_mut().zip(oa.iter()) { restore_masked_secrets(x, o); }
+        }
+        _ => {}
+    }
 }
 
 /// This node's own site state, for a paired peer's dashboard (GET /api/fed/status). Site keys are LOCAL
@@ -1242,5 +1335,60 @@ mod remote_status_tests {
         assert!(!is_own_site_key("muse@0123456789abcdef")); // mis-qualified peer-of-peer
         assert!(!is_own_site_key("muse@edge@0123456789abcdef"));
         assert!(!is_own_site_key("@0123456789abcdef"));
+    }
+
+    #[test]
+    fn masked_secrets_round_trip_restores_originals() {
+        let old = json!({"web": {"token": "console-secret-1234", "releaseToken": "ghp_abcdef", "port": 3220},
+                         "relayToken": "relay-xyz", "encryptKey": "enc-1"});
+        let mut shown = old.clone();
+        mask_secrets(&mut shown);
+        // Every credential is masked, including releaseToken (the review #4 leak).
+        for path in ["/web/token", "/web/releaseToken", "/relayToken", "/encryptKey"] {
+            let v = shown.pointer(path).and_then(|x| x.as_str()).unwrap();
+            assert!(is_masked(v) && !old.pointer(path).unwrap().as_str().unwrap().eq(v), "{path} masked: {v}");
+        }
+        assert_eq!(shown["web"]["port"], json!(3220));
+        // Console edits an unrelated field and PUTs the masked shape back: secrets restored.
+        let mut incoming = shown.clone();
+        incoming["web"]["port"] = json!(3221);
+        restore_masked_secrets(&mut incoming, &old);
+        assert_eq!(incoming, json!({"web": {"token": "console-secret-1234", "releaseToken": "ghp_abcdef", "port": 3221},
+                                    "relayToken": "relay-xyz", "encryptKey": "enc-1"}));
+        // A genuinely new secret typed by the user is kept; a masked key with no original is dropped.
+        let mut incoming2 = json!({"web": {"token": "brand-new-token", "releaseToken": "********cdef"}});
+        restore_masked_secrets(&mut incoming2, &json!({"web": {}}));
+        assert_eq!(incoming2, json!({"web": {"token": "brand-new-token"}}));
+    }
+
+    #[test]
+    fn secret_key_detection_covers_token_family() {
+        for k in ["token", "relayToken", "releaseToken", "appSecret", "encryptKey", "apiKey", "dbPassword"] {
+            assert!(is_secret_key(k), "{k}");
+        }
+        for k in ["port", "host", "releaseRepo", "exePath", "driver"] {
+            assert!(!is_secret_key(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn console_only_gate_rejects_peer_tokens() {
+        assert!(console_token_ok("console-tok", "console-tok", ""));
+        assert!(console_token_ok("console-tok", "", "token=console-tok"));
+        // A paired peer's token is not the console token, in header or query.
+        assert!(!console_token_ok("console-tok", "peer-tok", ""));
+        assert!(!console_token_ok("console-tok", "", "token=peer-tok"));
+        assert!(!console_token_ok("console-tok", "", ""));
+        assert!(!console_token_ok("", "", ""));
+    }
+
+    #[tokio::test]
+    async fn body_cap_aborts_oversized_collect() {
+        // read_body's mechanism: Limited errors once the cap is exceeded instead of buffering all.
+        let body = Full::new(Bytes::from(vec![b'x'; 1024]));
+        assert!(Limited::new(body, 100).collect().await.is_err());
+        let body = Full::new(Bytes::from(vec![b'x'; 50]));
+        assert_eq!(Limited::new(body, 100).collect().await.unwrap().to_bytes().len(), 50);
+        assert_eq!(MAX_BODY, 100 * 1024 * 1024);
     }
 }

@@ -38,6 +38,8 @@ pub struct Cdp {
     last_call: Arc<Mutex<HashMap<String, Instant>>>,
     status_cache: Arc<Mutex<Option<(Instant, Value)>>>,
     launching: Arc<AsyncMutex<()>>,
+    /// Serializes target claiming so two tabs on one host cannot claim the same page target.
+    claim_lock: Arc<AsyncMutex<()>>,
     pub on_call: Option<Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync>>,
     pub log: Arc<dyn Fn(String) + Send + Sync>,
     /// Page-change events from the injected MutationObserver: (tab id, kind). Set by main once the
@@ -57,7 +59,7 @@ struct Session {
     write: Arc<AsyncMutex<tokio::net::tcp::OwnedWriteHalf>>,
     next_id: std::sync::atomic::AtomicU64,
     pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<std::result::Result<Value, String>>>>>,
-    alive: std::sync::atomic::AtomicBool,
+    alive: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Session {
@@ -155,6 +157,7 @@ impl Cdp {
             last_call: Arc::default(),
             status_cache: Arc::default(),
             launching: Arc::default(),
+            claim_lock: Arc::default(),
             on_call: trace,
             log,
             on_page_event: Arc::default(),
@@ -273,6 +276,13 @@ impl Cdp {
     /// The CDP target id for a hub tab id, claiming/creating a page target when needed (ensure_tab's opts
     /// must have been recorded first, which every adapter path does via ensure_ready).
     async fn target_for(&self, tab: &str) -> Result<String> {
+        // Claim check-and-insert must be atomic across tabs (multi-account same host): without this,
+        // two concurrent first-opens can both find the same unclaimed page and claim it.
+        let _claim = self.claim_lock.lock().await;
+        self.target_for_locked(tab).await
+    }
+
+    async fn target_for_locked(&self, tab: &str) -> Result<String> {
         let list = self.list_targets().await?;
         let pages: Vec<&Value> = list.iter().filter(|t| t.get("type").and_then(|x| x.as_str()) == Some("page")).collect();
         if let Some(id) = self.targets.lock().get(tab).cloned() {
@@ -317,7 +327,17 @@ impl Cdp {
     fn drop_session(&self, tab: &str) {
         if let Some(s) = self.sessions.lock().get(tab).cloned() {
             if let Ok(mut g) = s.try_lock() {
-                if let Some(sess) = g.take() { sess.alive.store(false, std::sync::atomic::Ordering::SeqCst); }
+                if let Some(sess) = g.take() {
+                    sess.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+                    // Shut the write half down so TCP FINs and the reader task sees EOF and exits.
+                    // Without this the reader (holding the write half for pongs) blocks on recv
+                    // forever and every drop leaks a WebSocket + task.
+                    let w = sess.write.clone();
+                    tokio::spawn(async move {
+                        if let Ok(mut h) = w.try_lock() { let _ = h.shutdown().await; }
+                        else { let mut h = w.lock().await; let _ = h.shutdown().await; }
+                    });
+                }
             }
         }
         self.event_state.lock().remove(tab);
@@ -333,8 +353,11 @@ impl Cdp {
             match self.rpc_once(tab, method, &params, timeout_ms).await {
                 Ok(v) => return Ok(v),
                 Err(e) => {
-                    let dead = e.to_string().contains("connection") || e.to_string().contains("closed") || e.to_string().contains("target closed");
-                    self.drop_session(tab);
+                    // Only a dead socket earns a reconnect. A page exception / protocol error /
+                    // timeout says nothing about the transport; dropping the session for those
+                    // forced a full re-handshake (and leaked the old socket) per script error.
+                    let dead = is_dead_error(&e.to_string());
+                    if dead { self.drop_session(tab); }
                     if attempt == 0 && dead { last_err = Some(e); continue; }
                     return Err(e);
                 }
@@ -363,9 +386,9 @@ impl Cdp {
                         write: Arc::new(AsyncMutex::new(write)),
                         next_id: std::sync::atomic::AtomicU64::new(1),
                         pending: Arc::default(),
-                        alive: std::sync::atomic::AtomicBool::new(true),
+                        alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     });
-                    self.spawn_reader(tab.to_string(), sess.clone(), read, buf);
+                    self.spawn_reader(tab.to_string(), sess.alive.clone(), sess.pending.clone(), sess.write.clone(), read, buf);
                     // Domains the primitives rely on; enabling is idempotent and cheap.
                     for d in ["Page.enable", "Runtime.enable", "DOM.enable", "Accessibility.enable"] {
                         let _ = sess.call(d, &json!({}), 10_000).await;
@@ -399,13 +422,12 @@ impl Cdp {
     /// Background socket reader: responses -> pending calls, binding/navigation events -> callback.
     /// On exit every pending call fails as connection-closed and the session is marked dead so the
     /// next rpc reconnects (and re-injects the observer) instead of writing into a corpse.
-    fn spawn_reader(&self, tab: String, sess: Arc<Session>, mut read: tokio::net::tcp::OwnedReadHalf, mut buf: Vec<u8>) {
-        // The reader needs the event sink without holding Cdp (which owns the session map): capture the
-        // shared pieces emit_page_event uses.
+    fn spawn_reader(&self, tab: String, alive: Arc<std::sync::atomic::AtomicBool>, pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<std::result::Result<Value, String>>>>>, write: Arc<AsyncMutex<tokio::net::tcp::OwnedWriteHalf>>, mut read: tokio::net::tcp::OwnedReadHalf, mut buf: Vec<u8>) {
+        // The reader captures only the shared pieces it needs (alive/pending/write for pongs), never
+        // Arc<Session> or Cdp: holding the session would keep the write half alive as long as the
+        // reader blocks on recv, so drop_session could never FIN the socket (the leak in review #1).
         let on_event = self.on_page_event.clone();
         let last_event = self.last_event.clone();
-        let write = sess.write.clone();
-        let pending = sess.pending.clone();
         tokio::spawn(async move {
             let mut assembled: Vec<u8> = Vec::new();
             let emit = |kind: &str| {
@@ -458,9 +480,12 @@ impl Cdp {
                     _ => {}
                 }
             }
-            sess.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+            alive.store(false, std::sync::atomic::Ordering::SeqCst);
             let drained: Vec<_> = pending.lock().drain().collect();
             for (_, tx) in drained { let _ = tx.send(Err("websocket closed by browser".into())); }
+            // Release our write-half share so the socket fully closes even if the session slot
+            // still references it (next rpc sees alive=false and reconnects).
+            { let mut w = write.lock().await; let _ = w.shutdown().await; }
         });
     }
 
@@ -646,15 +671,27 @@ impl Cdp {
     }
 
     async fn click_backend(&self, tab: &str, backend: i64) -> Result<Value> {
+        // getBoxModel returns viewport coordinates: an off-screen row (sidebar below the fold)
+        // yields out-of-viewport points and dispatchMouseEvent clicks empty space while still
+        // reporting ok. Scroll first (like the relay click), then verify the point is on-screen.
+        let _ = self.rpc(tab, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": backend}), 30_000).await;
         if let Ok(m) = self.rpc(tab, "DOM.getBoxModel", json!({"backendNodeId": backend}), 30_000).await {
             if let Some(c) = m.pointer("/model/content").and_then(|x| x.as_array()) {
                 if c.len() == 8 {
                     let x = (c[0].as_f64().unwrap_or(0.0) + c[4].as_f64().unwrap_or(0.0)) / 2.0;
                     let y = (c[1].as_f64().unwrap_or(0.0) + c[5].as_f64().unwrap_or(0.0)) / 2.0;
-                    for ty in ["mousePressed", "mouseReleased"] {
-                        self.rpc(tab, "Input.dispatchMouseEvent", json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}), 30_000).await?;
+                    let vp = self.eval_locked(tab, "JSON.stringify({w: innerWidth, h: innerHeight})").await
+                        .ok().and_then(|v| v.as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()));
+                    let (vw, vh) = (vp.as_ref().and_then(|v| v["w"].as_f64()).unwrap_or(f64::MAX),
+                                    vp.as_ref().and_then(|v| v["h"].as_f64()).unwrap_or(f64::MAX));
+                    if click_point_on_screen(x, y, vw, vh) {
+                        for ty in ["mousePressed", "mouseReleased"] {
+                            self.rpc(tab, "Input.dispatchMouseEvent", json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}), 30_000).await?;
+                        }
+                        return Ok(json!({"ok": true}));
                     }
-                    return Ok(json!({"ok": true}));
+                    // Still off-screen after scrolling: fall through to the DOM click instead of
+                    // dispatching a mouse event into empty space and claiming success.
                 }
             }
         }
@@ -851,6 +888,19 @@ pub fn ax_outline(nodes: &[Value], max_items: usize) -> (String, Vec<(String, i6
     (out, refs)
 }
 
+/// True when an rpc error means the transport is gone (reconnect), as opposed to a page
+/// exception / protocol error / timeout on a healthy socket (keep the session).
+pub fn is_dead_error(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("connection closed") || m.contains("connection refused") || m.contains("target closed")
+        || m.contains("websocket closed") || m.contains("reader gone") || m.contains("session dead")
+}
+
+/// A trusted-click point must land inside the viewport; dispatching outside it clicks nothing.
+pub fn click_point_on_screen(x: f64, y: f64, vw: f64, vh: f64) -> bool {
+    x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0 && x < vw && y < vh
+}
+
 fn key_code(key: &str) -> (String, u32) {
     match key {
         "Enter" => ("Enter".into(), 13),
@@ -865,7 +915,8 @@ fn key_code(key: &str) -> (String, u32) {
         " " | "Space" => ("Space".into(), 32),
         k if k.chars().count() == 1 => {
             let c = k.chars().next().unwrap();
-            (format!("Key{}", c.to_ascii_uppercase()), c.to_ascii_uppercase() as u32)
+            if c.is_ascii_digit() { (format!("Digit{c}"), c as u32) }
+            else { (format!("Key{}", c.to_ascii_uppercase()), c.to_ascii_uppercase() as u32) }
         }
         k => (k.to_string(), 0),
     }
@@ -1050,5 +1101,29 @@ mod tests {
         assert_eq!(key_code("Enter"), ("Enter".to_string(), 13));
         assert_eq!(key_code("Escape").1, 27);
         assert_eq!(key_code("Backspace").1, 8);
+        assert_eq!(key_code("5"), ("Digit5".to_string(), 53));
+        assert_eq!(key_code("a"), ("KeyA".to_string(), 65));
+    }
+
+    #[test]
+    fn dead_errors_reconnect_page_errors_do_not() {
+        // Transport failures: reconnect.
+        for m in ["connection closed: session dead", "connection refused: os error 10061",
+                  "target closed (no webSocketDebuggerUrl)", "websocket closed by browser"] {
+            assert!(is_dead_error(m), "{m}");
+        }
+        // Page/protocol failures on a healthy socket: keep the session (review #1).
+        for m in ["ReferenceError: x is not defined", "timed out after 30000 ms waiting for page",
+                  "'DOM.scrollIntoViewIfNeeded' wasn't found", "SyntaxError: Unexpected token"] {
+            assert!(!is_dead_error(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn click_point_must_be_on_screen() {
+        assert!(click_point_on_screen(100.0, 200.0, 1280.0, 800.0));
+        assert!(!click_point_on_screen(100.0, 900.0, 1280.0, 800.0), "below the fold");
+        assert!(!click_point_on_screen(-5.0, 100.0, 1280.0, 800.0));
+        assert!(!click_point_on_screen(f64::NAN, 100.0, 1280.0, 800.0));
     }
 }
