@@ -116,6 +116,9 @@ impl Sessions {
         out
     }
 
+    /// A page-change event arrived for this site: drop the cached activity so the next status read is fresh.
+    pub fn invalidate_activity(&self, site: &str) { self.activity_cache.lock().remove(site); }
+
     pub async fn blocked(&self) -> HashMap<SiteId, String> {
         self.activities().await.into_iter().map(|(k, v)| (k, v.blocked.unwrap_or_default())).collect()
     }

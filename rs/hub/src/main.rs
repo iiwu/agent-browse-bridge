@@ -163,6 +163,18 @@ async fn run() -> Result<()> {
         });
     }
     let sessions = session::Sessions::with_prevent_sleep(hub.clone(), cfg.prevent_sleep.unwrap_or(true));
+    // CDP page-change events -> console SSE ("page" events) + activity-cache invalidation. The driver
+    // reports tab slugs; map back to site keys here where both are known. Browse mode: no-op.
+    {
+        let tab_site: HashMap<String, String> = sites_out.iter().map(|(site, tab, _)| (tab.clone(), site.clone())).collect();
+        let (bus_ev, sessions_ev) = (bus.clone(), sessions.clone());
+        browse.set_page_event_handler(Arc::new(move |tab: &str, kind: &str| {
+            if let Some(site) = tab_site.get(tab) {
+                sessions_ev.invalidate_activity(site);
+                bus_ev.page_event(site, kind);
+            }
+        }));
+    }
     // Federation: this node's id and the peers it is paired with (root/.runtime/node.id, peers.json).
     let fed = federate::Federate::load(&root)?;
     (log)(format!("federation node {} ({})", fed.node_info().id, fed.node_info().name));

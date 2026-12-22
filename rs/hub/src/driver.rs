@@ -44,6 +44,9 @@ impl CdpPool {
         self.profiles[i].clone()
     }
     pub fn last_call(&self, tab: &str) -> Option<Instant> { self.route(tab).last_call(tab) }
+    pub fn set_page_event_handler(&self, f: Arc<dyn Fn(&str, &str) + Send + Sync>) {
+        for c in &self.profiles { c.set_page_event_handler(f.clone()); }
+    }
     pub fn tabs_for_site(&self, site: &SiteId) -> Option<TabOpts> { self.route(site).tabs_for_site(site) }
     pub async fn call(&self, name: &str, args: Value, timeout_ms: u64) -> Result<Value> {
         match name {
@@ -128,6 +131,11 @@ impl Driver {
     }
     pub fn last_call(&self, tab: &str) -> Option<Instant> {
         match self { Driver::Browse(b) => b.last_call(tab), Driver::Cdp(c) => c.last_call(tab) }
+    }
+    /// CDP only: page-change events (tab id, kind) from the injected observer. Browse has no event
+    /// channel; its console falls back to chained polling.
+    pub fn set_page_event_handler(&self, f: Arc<dyn Fn(&str, &str) + Send + Sync>) {
+        if let Driver::Cdp(c) = self { c.set_page_event_handler(f); }
     }
     pub fn register_browser(&self, tab: &str, browser: Option<String>) {
         // CDP has one dedicated browser; the relay browser id is meaningless there.

@@ -37,6 +37,7 @@ pub struct WebDeps {
 }
 
 pub async fn serve(deps: Arc<WebDeps>, addr: SocketAddr, log: Arc<dyn Fn(String) + Send + Sync>) -> Result<()> {
+    spawn_peer_event_subscriptions(deps.clone());
     let listener = TcpListener::bind(addr).await?;
     (log)(format!("web console listening on {addr}"));
     loop {
@@ -229,7 +230,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     }
 
     if method == Method::GET && path == "/api/events" {
-        return Ok(sse(deps));
+        return Ok(sse(deps, false));
     }
     if method == Method::GET && path == "/api/status" {
         return Ok(jresp(StatusCode::OK, status(deps.clone(), q.get("remote").map(|v| v == "1").unwrap_or(false)).await));
@@ -756,6 +757,14 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
         if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
         return jresp(StatusCode::OK, local_peer_status(&deps).await);
     }
+    if *method == Method::GET && op == "events" {
+        // A paired peer subscribes to THIS node's page-change events (CDP observer) so its console can
+        // re-read remote transcripts near-realtime instead of waiting out the poll cadence. Page events
+        // only — no logs/traces/replies cross this channel, and only for our own sites (the subscriber
+        // qualifies the site key with our node id; our peers' events are never re-forwarded).
+        if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        return sse(deps, true);
+    }
     let body = serde_json::from_slice::<Value>(&read_body(req).await).unwrap_or(Value::Null);
     if *method == Method::POST && op == "update" {
         // Two callers: the console with {node} forwards to that peer; a paired peer (no node) asks
@@ -1039,14 +1048,120 @@ async fn status(deps: Arc<WebDeps>, force_remote: bool) -> Value {
     })
 }
 
-fn sse(deps: Arc<WebDeps>) -> Response<Boxed> {
+/// Qualify a peer-reported page event for the local console; None when the site is not the peer's own
+/// (never re-aggregate a peer-of-peer) or the kind is unknown.
+fn qualify_page_event(node: &str, e: &Value) -> Option<(String, &'static str)> {
+    let site = e["site"].as_str()?;
+    if !is_own_site_key(site) { return None; }
+    let kind = match e["kind"].as_str() {
+        Some("transcript") => "transcript",
+        Some("activity") => "activity",
+        Some("navigated") => "navigated",
+        _ => return None,
+    };
+    Some((Federate::qualify(site, node), kind))
+}
+
+/// Keep one SSE subscription per paired peer (GET /api/fed/events) and re-emit its page events locally
+/// under node-qualified site keys, so a remote CDP session updates the console like a local one.
+/// Reconnects with backoff; an older peer without fed/events (404) backs off to a minute and the
+/// console simply keeps chained polling for that node. State changes log once, not per retry.
+fn spawn_peer_event_subscriptions(deps: Arc<WebDeps>) {
+    tokio::spawn(async move {
+        // node -> (addr+token fingerprint, task)
+        let mut tasks: HashMap<String, (String, tokio::task::JoinHandle<()>)> = HashMap::new();
+        loop {
+            let peers = deps.fed.peers();
+            tasks.retain(|node, (_, h)| {
+                let keep = peers.iter().any(|p| &p.node == node);
+                if !keep { h.abort(); }
+                keep
+            });
+            for peer in peers {
+                let fp = format!("{}|{}", peer.addr, peer.token);
+                let stale = tasks.get(&peer.node).map(|(f, h)| f != &fp || h.is_finished()).unwrap_or(true);
+                if stale {
+                    if let Some((_, h)) = tasks.remove(&peer.node) { h.abort(); }
+                    let d = deps.clone();
+                    let handle = tokio::spawn(peer_event_loop(d, peer.node.clone(), peer.name.clone(), peer.addr.clone(), peer.token.clone()));
+                    tasks.insert(peer.node.clone(), (fp, handle));
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    });
+}
+
+async fn peer_event_loop(deps: Arc<WebDeps>, node: String, name: String, addr: String, token: String) {
+    let http = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).build().unwrap_or_default();
+    let mut backoff = std::time::Duration::from_secs(3);
+    let mut state = String::new();
+    let mut note = |deps: &Arc<WebDeps>, state: &mut String, next: String| {
+        if *state != next {
+            deps.hub.bus.log("info", format!("fed events from {name}: {next}"));
+            *state = next;
+        }
+    };
+    loop {
+        let url = format!("http://{addr}/api/fed/events");
+        let got = http.get(&url).header("User-Agent", "agent-bridge-fed").bearer_auth(&token).send().await;
+        match got {
+            Ok(mut resp) if resp.status().is_success() => {
+                note(&deps, &mut state, "live".into());
+                backoff = std::time::Duration::from_secs(3);
+                let mut buf = String::new();
+                let mut event = String::new();
+                'stream: loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            buf.push_str(&String::from_utf8_lossy(&chunk));
+                            while let Some(i) = buf.find('\n') {
+                                let line = buf[..i].trim_end_matches('\r').to_string();
+                                buf.drain(..=i);
+                                if let Some(ev) = line.strip_prefix("event:") { event = ev.trim().to_string(); }
+                                else if let Some(data) = line.strip_prefix("data:") {
+                                    if event == "page" {
+                                        if let Ok(v) = serde_json::from_str::<Value>(data.trim()) {
+                                            if let Some((site, kind)) = qualify_page_event(&node, &v) {
+                                                // Fresh remote activity on the next status poll, not after the cache window.
+                                                if let Some(e) = remote_cache().lock().get_mut(&node) { e.next_refresh = std::time::Instant::now(); }
+                                                deps.hub.bus.page_event(&site, kind);
+                                            }
+                                        }
+                                    }
+                                } else if line.is_empty() { event.clear(); }
+                            }
+                        }
+                        _ => break 'stream,
+                    }
+                }
+                note(&deps, &mut state, "disconnected, retrying (chained polling covers the gap)".into());
+            }
+            Ok(resp) if resp.status().as_u16() == 404 => {
+                note(&deps, &mut state, "peer has no fed/events (older build); chained polling only".into());
+                backoff = std::time::Duration::from_secs(60);
+            }
+            Ok(resp) => {
+                note(&deps, &mut state, format!("peer said {}; retrying", resp.status()));
+            }
+            Err(e) => {
+                note(&deps, &mut state, format!("unreachable ({e}); retrying"));
+            }
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
+    }
+}
+
+fn sse(deps: Arc<WebDeps>, page_only: bool) -> Response<Boxed> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<hyper::body::Frame<Bytes>, Infallible>>(64);
     let mut sub = deps.hub.bus.subscribe();
     tokio::spawn(async move {
         let frame = |event: &str, data: &Value| -> Result<hyper::body::Frame<Bytes>, Infallible> { Ok(hyper::body::Frame::data(Bytes::from(format!("event: {event}\ndata: {data}\n\n")))) };
         // Replay the recent tail, then mark live: the console raises notices only for events after "live".
         let tail = |b: &Mutex<Vec<Value>>, n: usize| -> Vec<Value> { b.lock().iter().rev().take(n).rev().cloned().collect() };
-        let (logs, traces, inbounds, replies) = (tail(&deps.hub.bus.logs, 100), tail(&deps.hub.bus.traces, 100), tail(&deps.hub.bus.inbounds, 50), tail(&deps.hub.bus.replies, 50));
+        let (logs, traces, inbounds, replies) = if page_only { (vec![], vec![], vec![], vec![]) }
+            else { (tail(&deps.hub.bus.logs, 100), tail(&deps.hub.bus.traces, 100), tail(&deps.hub.bus.inbounds, 50), tail(&deps.hub.bus.replies, 50)) };
         for e in logs { if tx.send(frame("log", &e)).await.is_err() { return; } }
         for e in traces { if tx.send(frame("trace", &e)).await.is_err() { return; } }
         for e in inbounds { if tx.send(frame("inbound", &e)).await.is_err() { return; } }
@@ -1056,7 +1171,11 @@ fn sse(deps: Arc<WebDeps>) -> Response<Boxed> {
         loop {
             tokio::select! {
                 Ok((kind, e)) = sub.recv() => {
-                    let ev = match kind { "log" => "log", "trace" => "trace", "inbound" => "inbound", _ => "reply" };
+                    if page_only && kind != "page" { continue; }
+                    // Only our own sites cross to a peer: a page event whose site already carries a node
+                    // suffix came FROM a peer and must never bounce back or onward.
+                    if page_only && e["site"].as_str().map(|site| node_of(site).is_some()).unwrap_or(true) { continue; }
+                    let ev = match kind { "log" => "log", "trace" => "trace", "inbound" => "inbound", "page" => "page", _ => "reply" };
                     if tx.send(frame(ev, &e)).await.is_err() { return; }
                 }
                 _ = ping.tick() => { if tx.send(Ok(hyper::body::Frame::data(Bytes::from_static(b": ping\n\n")))).await.is_err() { return; } }
@@ -1071,6 +1190,17 @@ fn sse(deps: Arc<WebDeps>) -> Response<Boxed> {
 #[cfg(test)]
 mod remote_status_tests {
     use super::*;
+    #[test]
+    fn peer_page_events_qualify_like_task_keys() {
+        assert_eq!(qualify_page_event("abc", &json!({"site":"muse@edge-dell","kind":"transcript"})),
+                   Some(("muse@edge-dell@abc".to_string(), "transcript")));
+        assert_eq!(qualify_page_event("abc", &json!({"site":"hark","kind":"activity"})),
+                   Some(("hark@@abc".to_string(), "activity")));
+        // A peer-of-peer site or an unknown kind never re-aggregates.
+        assert_eq!(qualify_page_event("abc", &json!({"site":"muse@helium@def","kind":"transcript"})), None);
+        assert_eq!(qualify_page_event("abc", &json!({"site":"muse","kind":"bogus"})), None);
+    }
+
     #[test]
     fn normalize_and_merge_keys_align_with_task_list_keys() {
         // Peer reports local keys; task lists qualify them the same way (qualify), so the merged

@@ -31,7 +31,7 @@ pub struct Cdp {
     /// tab id -> CDP target id (the dedicated browser's page targets we claimed).
     targets: Arc<Mutex<HashMap<String, String>>>,
     tab_opts: Arc<Mutex<HashMap<String, TabOpts>>>,
-    sessions: Arc<Mutex<HashMap<String, Arc<AsyncMutex<Option<Session>>>>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<AsyncMutex<Option<Arc<Session>>>>>>>,
     tab_chains: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
     /// Snapshot refs (e1, e2, …) from the last snapshot per tab -> backendDOMNodeId, for click/press/fill by ref.
     refs: Arc<Mutex<HashMap<String, HashMap<String, i64>>>>,
@@ -40,11 +40,106 @@ pub struct Cdp {
     launching: Arc<AsyncMutex<()>>,
     pub on_call: Option<Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync>>,
     pub log: Arc<dyn Fn(String) + Send + Sync>,
+    /// Page-change events from the injected MutationObserver: (tab id, kind). Set by main once the
+    /// tab->site map and the event bus exist; absent = events dropped (polling still covers everything).
+    on_page_event: Arc<Mutex<Option<Arc<dyn Fn(&str, &str) + Send + Sync>>>>,
+    /// tab id -> event channel state ("live" / "degraded: …"), surfaced in status for the diagnostics pane.
+    event_state: Arc<Mutex<HashMap<String, String>>>,
+    /// tab id -> last emitted event, hub-side coalescing on top of the page-side throttle.
+    last_event: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
+/// One CDP session: a background reader task owns the socket's read half and dispatches responses to
+/// pending calls by id and protocol events (Runtime.bindingCalled from the page observer, navigation)
+/// to the page-event callback. Calls therefore never swallow events while waiting for a response —
+/// the old read-until-my-id loop discarded exactly the frames event push needs.
 struct Session {
-    ws: Ws,
-    next_id: u64,
+    write: Arc<AsyncMutex<tokio::net::tcp::OwnedWriteHalf>>,
+    next_id: std::sync::atomic::AtomicU64,
+    pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<std::result::Result<Value, String>>>>>,
+    alive: std::sync::atomic::AtomicBool,
+}
+
+impl Session {
+    async fn call(&self, method: &str, params: &Value, timeout_ms: u64) -> Result<Value> {
+        if !self.alive.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(anyhow!("{}", BrowseError::msg(method, "connection closed: session dead").classify()));
+        }
+        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.pending.lock().insert(id, tx);
+        let req = cdp_request(id, method, params).to_string();
+        let sent = async {
+            let frame = encode_frame(0x1, req.as_bytes(), rand::random::<[u8; 4]>());
+            let mut w = self.write.lock().await;
+            w.write_all(&frame).await
+        }.await;
+        if let Err(e) = sent {
+            self.pending.lock().remove(&id);
+            self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+            return Err(anyhow!("{}", BrowseError::msg(method, format!("connection closed: {e}")).classify()));
+        }
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
+            Ok(Ok(Ok(v))) => parse_cdp_response(&v, method),
+            Ok(Ok(Err(e))) => Err(anyhow!("{}", BrowseError::msg(method, format!("connection closed: {e}")).classify())),
+            Ok(Err(_)) => Err(anyhow!("{}", BrowseError::msg(method, "connection closed: reader gone").classify())),
+            Err(_) => {
+                self.pending.lock().remove(&id);
+                Err(anyhow!("{}", BrowseError::msg(method, format!("timed out after {timeout_ms} ms waiting for page")).classify()))
+            }
+        }
+    }
+}
+
+/// Binding name the injected observer calls; payload is a JSON string {kind}.
+pub const PAGE_EVENT_BINDING: &str = "__agentBridgePageEvent";
+
+/// Observer injected into every managed page (current document + addScriptToEvaluateOnNewDocument).
+/// Fingerprint-gated: a mutation only notifies when the last message (id + text length + count) or the
+/// busy/awaiting markers actually changed, so composer typing, clocks and hover churn stay silent.
+/// Trailing-throttled to one event per 200 ms. Read-only; no agent quota.
+pub const OBSERVER_JS: &str = r#"(() => {
+  if (window.__abPageObserver) return 'already';
+  const fp = () => {
+    const items = document.querySelectorAll('[data-message-item], [data-bubble-id], [data-testid="message-bubble"]');
+    const last = items[items.length - 1];
+    const msg = items.length + '|' + (last ? (last.getAttribute('data-message-id') || last.getAttribute('data-bubble-id') || '') + '|' + (last.textContent || '').length : '');
+    const stop = [...document.querySelectorAll('button')].some((b) => /^(stop|cancel)/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
+    const typing = !!document.querySelector('[data-testid="hatch-chat-typing-indicator"], [data-pel-impression^="status_"], [data-testid="run-narration"], [data-testid="live-run-pill"]');
+    const read = [...document.querySelectorAll('[data-testid="message-bubble"] [role="status"]')].some((e) => /^(\.\.\.|…)?\s*read$/i.test((e.textContent || '').replace(/\s+/g, ' ').trim()));
+    const ask = !!document.querySelector('[data-entry-kind="ask"], [data-entry-kind="window"]');
+    return { msg, act: [stop, typing, read, ask, location.pathname].join('|') };
+  };
+  let cur = fp(), timer = 0;
+  const fire = () => {
+    timer = 0;
+    const next = fp();
+    const kind = next.msg !== cur.msg ? 'transcript' : next.act !== cur.act ? 'activity' : '';
+    cur = next;
+    if (kind && typeof window.__agentBridgePageEvent === 'function') {
+      try { window.__agentBridgePageEvent(JSON.stringify({ kind })); } catch (e) {}
+    }
+  };
+  const obs = new MutationObserver(() => { if (!timer) timer = setTimeout(fire, 200); });
+  const start = () => { if (document.documentElement) obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true }); };
+  if (document.documentElement) start(); else document.addEventListener('DOMContentLoaded', start);
+  window.__abPageObserver = obs;
+  return 'installed';
+})()"#;
+
+/// Parse a binding payload into its event kind; anything malformed is dropped, never an error.
+pub fn parse_page_event(payload: &str) -> Option<&'static str> {
+    let v: Value = serde_json::from_str(payload).ok()?;
+    match v.get("kind").and_then(|k| k.as_str()) {
+        Some("transcript") => Some("transcript"),
+        Some("activity") => Some("activity"),
+        _ => None,
+    }
+}
+
+/// Hub-side coalescing: at most one emitted event per tab per 150 ms (navigation always passes).
+pub fn should_emit(last: Option<Instant>, now: Instant, kind: &str) -> bool {
+    kind == "navigated" || last.map(|t| now.duration_since(t) >= Duration::from_millis(150)).unwrap_or(true)
 }
 
 impl Cdp {
@@ -62,6 +157,9 @@ impl Cdp {
             launching: Arc::default(),
             on_call: trace,
             log,
+            on_page_event: Arc::default(),
+            event_state: Arc::default(),
+            last_event: Arc::default(),
         }
     }
 
@@ -119,6 +217,11 @@ impl Cdp {
         else { format!("{local}\\agent-bridge\\edge-cdp-profile-{}", self.cfg.name) }
     }
     pub fn profile_name(&self) -> &str { &self.cfg.name }
+
+    pub fn set_page_event_handler(&self, f: Arc<dyn Fn(&str, &str) + Send + Sync>) {
+        *self.on_page_event.lock() = Some(f);
+    }
+
 
     async fn launch(&self) -> Result<()> {
         let exe = self.exe_path().ok_or_else(|| anyhow!("cdp: 找不到 msedge.exe，请在 config.yaml 的 cdp.exePath 指定"))?;
@@ -213,8 +316,11 @@ impl Cdp {
 
     fn drop_session(&self, tab: &str) {
         if let Some(s) = self.sessions.lock().get(tab).cloned() {
-            if let Ok(mut g) = s.try_lock() { *g = None; }
+            if let Ok(mut g) = s.try_lock() {
+                if let Some(sess) = g.take() { sess.alive.store(false, std::sync::atomic::Ordering::SeqCst); }
+            }
         }
+        self.event_state.lock().remove(tab);
     }
 
     // ---- CDP rpc -----------------------------------------------------------
@@ -239,23 +345,123 @@ impl Cdp {
 
     async fn rpc_once(&self, tab: &str, method: &str, params: &Value, timeout_ms: u64) -> Result<Value> {
         let slot = self.sessions.lock().entry(tab.to_string()).or_insert_with(|| Arc::new(AsyncMutex::new(None))).clone();
-        let mut guard = slot.lock().await;
-        if guard.is_none() {
-            // Only a fresh session pays the /json/list round trips; a live session goes straight to the
-            // socket (a dead one errors and rpc() reconnects through here).
-            let target_id = self.target_for(tab).await?;
-            let list = self.list_targets().await?;
-            let ws_url = list.iter().find(|t| t.get("id").and_then(|x| x.as_str()) == Some(target_id.as_str()))
-                .and_then(|t| t.get("webSocketDebuggerUrl")).and_then(|x| x.as_str()).map(String::from)
-                .ok_or_else(|| anyhow!("{}", BrowseError::msg(method, "target closed (no webSocketDebuggerUrl)").classify()))?;
-            *guard = Some(Session { ws: Ws::connect(&ws_url).await?, next_id: 1 });
-            // Domains the primitives rely on; enabling is idempotent and cheap.
-            let s = guard.as_mut().unwrap();
-            for d in ["Page.enable", "Runtime.enable", "DOM.enable", "Accessibility.enable"] {
-                let _ = s.call(d, &json!({}), 10_000).await;
+        let session = {
+            let mut guard = slot.lock().await;
+            let live = guard.as_ref().filter(|sess| sess.alive.load(std::sync::atomic::Ordering::SeqCst)).cloned();
+            match live {
+                Some(sess) => sess,
+                None => {
+                    // Only a fresh session pays the /json/list round trips; a live session goes straight to
+                    // the socket (a dead one errors and rpc() reconnects through here).
+                    let target_id = self.target_for(tab).await?;
+                    let list = self.list_targets().await?;
+                    let ws_url = list.iter().find(|t| t.get("id").and_then(|x| x.as_str()) == Some(target_id.as_str()))
+                        .and_then(|t| t.get("webSocketDebuggerUrl")).and_then(|x| x.as_str()).map(String::from)
+                        .ok_or_else(|| anyhow!("{}", BrowseError::msg(method, "target closed (no webSocketDebuggerUrl)").classify()))?;
+                    let (read, write, buf) = Ws::connect(&ws_url).await?;
+                    let sess = Arc::new(Session {
+                        write: Arc::new(AsyncMutex::new(write)),
+                        next_id: std::sync::atomic::AtomicU64::new(1),
+                        pending: Arc::default(),
+                        alive: std::sync::atomic::AtomicBool::new(true),
+                    });
+                    self.spawn_reader(tab.to_string(), sess.clone(), read, buf);
+                    // Domains the primitives rely on; enabling is idempotent and cheap.
+                    for d in ["Page.enable", "Runtime.enable", "DOM.enable", "Accessibility.enable"] {
+                        let _ = sess.call(d, &json!({}), 10_000).await;
+                    }
+                    // Page-change events: binding + observer on this document and every future one.
+                    // Failure degrades to polling only — logged once per state change, never fatal.
+                    let state = match self.install_page_events(&sess).await {
+                        Ok(()) => "live".to_string(),
+                        Err(e) => format!("degraded: {e}"),
+                    };
+                    let prev = self.event_state.lock().insert(tab.to_string(), state.clone());
+                    if prev.as_deref() != Some(state.as_str()) {
+                        (self.log)(format!("cdp[{}] page events for {tab}: {state}", self.cfg.name));
+                    }
+                    *guard = Some(sess.clone());
+                    sess
+                }
             }
-        }
-        guard.as_mut().unwrap().call(method, params, timeout_ms).await
+        };
+        session.call(method, params, timeout_ms).await
+    }
+
+    async fn install_page_events(&self, sess: &Session) -> Result<()> {
+        sess.call("Runtime.addBinding", &json!({ "name": PAGE_EVENT_BINDING }), 10_000).await?;
+        sess.call("Page.addScriptToEvaluateOnNewDocument", &json!({ "source": OBSERVER_JS }), 10_000).await?;
+        let r = sess.call("Runtime.evaluate", &json!({ "expression": OBSERVER_JS, "returnByValue": true }), 10_000).await?;
+        eval_value(&r)?;
+        Ok(())
+    }
+
+    /// Background socket reader: responses -> pending calls, binding/navigation events -> callback.
+    /// On exit every pending call fails as connection-closed and the session is marked dead so the
+    /// next rpc reconnects (and re-injects the observer) instead of writing into a corpse.
+    fn spawn_reader(&self, tab: String, sess: Arc<Session>, mut read: tokio::net::tcp::OwnedReadHalf, mut buf: Vec<u8>) {
+        // The reader needs the event sink without holding Cdp (which owns the session map): capture the
+        // shared pieces emit_page_event uses.
+        let on_event = self.on_page_event.clone();
+        let last_event = self.last_event.clone();
+        let write = sess.write.clone();
+        let pending = sess.pending.clone();
+        tokio::spawn(async move {
+            let mut assembled: Vec<u8> = Vec::new();
+            let emit = |kind: &str| {
+                let now = Instant::now();
+                {
+                    let mut last = last_event.lock();
+                    if !should_emit(last.get(&tab).copied(), now, kind) { return; }
+                    last.insert(tab.clone(), now);
+                }
+                if let Some(f) = on_event.lock().clone() { f(&tab, kind); }
+            };
+            'outer: loop {
+                let (fin, opcode, payload) = match recv_frame(&mut read, &mut buf).await {
+                    Ok(x) => x,
+                    Err(_) => break,
+                };
+                match opcode {
+                    0x9 => { // ping -> pong
+                        let frame = encode_frame(0xA, &payload, rand::random::<[u8; 4]>());
+                        let mut w = write.lock().await;
+                        if w.write_all(&frame).await.is_err() { break; }
+                    }
+                    0x8 => break,
+                    0x1 | 0x2 | 0x0 => {
+                        assembled.extend_from_slice(&payload);
+                        if !fin { continue 'outer; }
+                        let msg = String::from_utf8_lossy(&assembled).into_owned();
+                        assembled.clear();
+                        let Ok(v) = serde_json::from_str::<Value>(&msg) else { continue };
+                        if let Some(id) = v.get("id").and_then(|x| x.as_u64()) {
+                            if let Some(tx) = pending.lock().remove(&id) { let _ = tx.send(Ok(v)); }
+                            continue;
+                        }
+                        match v.get("method").and_then(|m| m.as_str()) {
+                            Some("Runtime.bindingCalled") => {
+                                let name = v.pointer("/params/name").and_then(|x| x.as_str()).unwrap_or("");
+                                let payload = v.pointer("/params/payload").and_then(|x| x.as_str()).unwrap_or("");
+                                if name == PAGE_EVENT_BINDING {
+                                    if let Some(kind) = parse_page_event(payload) { emit(kind); }
+                                }
+                            }
+                            Some("Page.frameNavigated") => {
+                                // Main frame only; the observer re-installs itself via
+                                // addScriptToEvaluateOnNewDocument, this just prompts a re-read.
+                                if v.pointer("/params/frame/parentId").is_none() { emit("navigated"); }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            sess.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+            let drained: Vec<_> = pending.lock().drain().collect();
+            for (_, tx) in drained { let _ = tx.send(Err("websocket closed by browser".into())); }
+        });
     }
 
     /// eval with the tab chain already held.
@@ -571,6 +777,7 @@ impl Cdp {
                     "browser": ver.get("Browser"), "protocolVersion": ver.get("Protocol-Version"),
                     "extension": {"browserConnected": true, "browsers": [{"id": format!("cdp-{}", self.cfg.name), "name": format!("Edge (CDP {})", self.cfg.name), "default": true, "connected": true}]},
                     "profile": self.cfg.name,
+                    "pageEvents": self.event_state.lock().clone(),
                     "tabs": tabs.iter().filter(|t| t.get("type").and_then(|x| x.as_str()) == Some("page"))
                         .map(|t| json!({"id": t.get("id"), "url": t.get("url"), "title": t.get("title")})).collect::<Vec<_>>(),
                 })
@@ -579,29 +786,6 @@ impl Cdp {
         };
         *self.status_cache.lock() = Some((Instant::now(), v.clone()));
         v
-    }
-}
-
-impl Session {
-    async fn call(&mut self, method: &str, params: &Value, timeout_ms: u64) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let req = cdp_request(id, method, params);
-        self.ws.send_text(&req.to_string()).await
-            .map_err(|e| anyhow!("{}", BrowseError::msg(method, format!("connection closed: {e}")).classify()))?;
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(anyhow!("{}", BrowseError::msg(method, format!("timed out after {timeout_ms} ms waiting for page")).classify()));
-            }
-            let msg = tokio::time::timeout(left, self.ws.recv_text()).await
-                .map_err(|_| anyhow!("{}", BrowseError::msg(method, format!("timed out after {timeout_ms} ms waiting for page")).classify()))?
-                .map_err(|e| anyhow!("{}", BrowseError::msg(method, format!("connection closed: {e}")).classify()))?;
-            let v: Value = match serde_json::from_str(&msg) { Ok(v) => v, Err(_) => continue };
-            if v.get("id").and_then(|x| x.as_u64()) != Some(id) { continue; } // event or stale response
-            return parse_cdp_response(&v, method);
-        }
     }
 }
 
@@ -696,13 +880,10 @@ fn urlencoding(s: &str) -> String {
 
 // ---- minimal RFC 6455 client (ws:// loopback only) --------------------------
 
-struct Ws {
-    stream: TcpStream,
-    buf: Vec<u8>,
-}
+struct Ws;
 
 impl Ws {
-    async fn connect(url: &str) -> Result<Self> {
+    async fn connect(url: &str) -> Result<(tokio::net::tcp::OwnedReadHalf, tokio::net::tcp::OwnedWriteHalf, Vec<u8>)> {
         let rest = url.strip_prefix("ws://").ok_or_else(|| anyhow!("cdp: only ws:// loopback urls supported, got {url}"))?;
         let (hostport, path) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "/") };
         let mut stream = TcpStream::connect(hostport).await
@@ -725,46 +906,23 @@ impl Ws {
             }
             if buf.len() > 64 * 1024 { return Err(anyhow!("cdp: websocket handshake response too large")); }
         }
-        Ok(Ws { stream, buf })
+        let (read, write) = stream.into_split();
+        Ok((read, write, buf))
     }
 
-    async fn send_text(&mut self, text: &str) -> Result<()> {
-        let frame = encode_frame(0x1, text.as_bytes(), rand::random::<[u8; 4]>());
-        self.stream.write_all(&frame).await?;
-        Ok(())
-    }
+}
 
-    /// Next complete text message; answers pings, reassembles fragments, errors on close.
-    async fn recv_text(&mut self) -> Result<String> {
-        let mut assembled: Vec<u8> = Vec::new();
-        loop {
-            let (fin, opcode, payload) = self.recv_frame().await?;
-            match opcode {
-                0x9 => { // ping -> pong
-                    let frame = encode_frame(0xA, &payload, rand::random::<[u8; 4]>());
-                    self.stream.write_all(&frame).await?;
-                }
-                0x8 => return Err(anyhow!("websocket closed by browser")),
-                0x1 | 0x2 | 0x0 => {
-                    assembled.extend_from_slice(&payload);
-                    if fin { return Ok(String::from_utf8_lossy(&assembled).into_owned()); }
-                }
-                _ => {}
-            }
+/// Next complete frame from the read half, buffering partial bytes in `buf`.
+async fn recv_frame(read: &mut tokio::net::tcp::OwnedReadHalf, buf: &mut Vec<u8>) -> Result<(bool, u8, Vec<u8>)> {
+    loop {
+        if let Some((fin, opcode, payload, used)) = decode_frame(buf) {
+            buf.drain(..used);
+            return Ok((fin, opcode, payload));
         }
-    }
-
-    async fn recv_frame(&mut self) -> Result<(bool, u8, Vec<u8>)> {
-        loop {
-            if let Some((fin, opcode, payload, used)) = decode_frame(&self.buf) {
-                self.buf.drain(..used);
-                return Ok((fin, opcode, payload));
-            }
-            let mut chunk = vec![0u8; 64 * 1024];
-            let n = self.stream.read(&mut chunk).await?;
-            if n == 0 { return Err(anyhow!("websocket closed by browser")); }
-            self.buf.extend_from_slice(&chunk[..n]);
-        }
+        let mut chunk = vec![0u8; 64 * 1024];
+        let n = read.read(&mut chunk).await?;
+        if n == 0 { return Err(anyhow!("websocket closed by browser")); }
+        buf.extend_from_slice(&chunk[..n]);
     }
 }
 
@@ -868,6 +1026,23 @@ mod tests {
         // Unmasked server frame.
         let (fin, opcode, got, _) = decode_frame(&[0x81, 0x02, b'o', b'k']).unwrap();
         assert!(fin && opcode == 0x1 && got == b"ok");
+    }
+
+    #[test]
+    fn page_event_payload_and_throttle() {
+        assert_eq!(parse_page_event(r#"{"kind":"transcript"}"#), Some("transcript"));
+        assert_eq!(parse_page_event(r#"{"kind":"activity"}"#), Some("activity"));
+        assert_eq!(parse_page_event(r#"{"kind":"bogus"}"#), None);
+        assert_eq!(parse_page_event("not json"), None);
+        let t0 = Instant::now();
+        assert!(should_emit(None, t0, "transcript"));
+        assert!(!should_emit(Some(t0), t0 + Duration::from_millis(100), "transcript"));
+        assert!(should_emit(Some(t0), t0 + Duration::from_millis(200), "transcript"));
+        assert!(should_emit(Some(t0), t0, "navigated"));
+        // Observer is fingerprint-gated and throttled, and covers both sites' markers.
+        for needle in ["data-message-item", "data-bubble-id", "hatch-chat-typing-indicator", "setTimeout(fire, 200)", PAGE_EVENT_BINDING] {
+            assert!(OBSERVER_JS.contains(needle), "observer missing {needle}");
+        }
     }
 
     #[test]

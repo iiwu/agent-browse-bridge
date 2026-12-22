@@ -278,3 +278,5 @@ A（你的面板）──── pair token ────▶ B（另一台，可�
 与 Browse 驱动并存的第二条链路：hub 直连专用 Edge profile 的 `--remote-debugging-port`（独立 `--user-data-dir`，窗口可见/可最小化），省掉 Browse relay 进程与扩展。裸 CDP（不用 Playwright、不加 `--enable-automation`，`navigator.webdriver` 不置位）；WebSocket 客户端为手写最小 RFC 6455（仅 ws://127.0.0.1，零新依赖，CI `--locked` 不受影响）。上层经 `driver.rs` 的 `Driver` enum 抽象，page adapter JS 不变；snapshot 由 Accessibility.getFullAXTree 转成与 relay 相同的 outline 文本格式，ref 映射到 backendDOMNodeId。config：`driver: browse|cdp`（默认 browse）+ `cdp:` 段（port/profileDir/exePath/autoLaunch/startMinimized）。把现有 Edge User Data 复制到 profileDir 可免重登。实机验证待做：Edge CDP 连接、upload、snapshot 格式、浏览器拉起。
 
 - v0.3.44 控制台重设计：顶栏瘦身（图标+对话/设置+状态点菜单），设置单页分区（驱动与连接/节点配对/诊断/关于与更新），标题行与 agent 状态合并一行，配置分组+高级折叠，删原始 YAML/刷新按钮/概览装饰。v0.3.45 CDP 多 profile：`cdp.profiles` 列表按站点 @后缀路由（无后缀用第一个，port 9222 起递增，旧单 profile 兼容且默认目录不变），设置页 profile 列表编辑。均待实机验证。
+
+- v0.3.56 CDP 页面事件推送：CDP 会话改后台读任务分发响应/事件，注入 MutationObserver（指纹门控+200ms 节流，addBinding 回调，导航自动重注入），事件经 SSE `page` 推控制台触发重读，远程经 `GET /api/fed/events` 长连接转发（旧 peer 404 降级）；前端转录轮询改链式（busy 读完+400ms，事件驱动时 5s 校准，idle 本地 5s/远程 8s 不变），Browse 模式靠链式兜底。待实机验证段感改善。

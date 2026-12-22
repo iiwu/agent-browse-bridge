@@ -1695,7 +1695,7 @@
       }
     } catch (e) { if (selected === me) toast(e.message); }
     if (selected !== me || tx !== myTx) return;
-    myTx.opening = false; renderTx(); renderAgentBar();
+    myTx.opening = false; renderTx(); renderAgentBar(); schedulePoll();
     if (awaiting.has(chatKeyOf(me))) await readTx();
   }
   async function readTx() {
@@ -1714,7 +1714,27 @@
       clearAwaited(me, myTx);
       renderTx(); renderAgentBar();
     } catch (e) { /* transient */ }
-    finally { myTx.reading = false; }
+    finally { myTx.reading = false; schedulePoll(); }
+  }
+  // Chained transcript polling: the next read is scheduled from the END of the previous one, so a slow
+  // remote round trip no longer stacks on top of a fixed cadence (that stack was the 3-4 s chunking).
+  // Busy/awaiting: +400 ms. When CDP page events are flowing for the selected site they drive reads
+  // directly and the chain drops to a 5 s calibration. Idle: local 5 s / remote 8 s, as before.
+  // Switching chats or hiding the page cancels the chain (the timer re-checks identity on fire).
+  let pollTimer = 0;
+  const pageEventAt = new Map(); // site -> last CDP page-event time (event-driven reads in effect)
+  function schedulePoll() {
+    clearTimeout(pollTimer); pollTimer = 0;
+    if (!selected || document.visibilityState !== 'visible') return;
+    const me = selected, myTx = tx;
+    const busy = !!tx.activity?.busy || tx.activity?.awaiting || awaiting.has(chatKeyOf(selected));
+    const eventDriven = Date.now() - (pageEventAt.get(selected.site) || 0) < 10000;
+    const delay = tx.opening ? 1000 : busy ? (eventDriven ? 5000 : 400) : (nodeOf(selected.site) ? 8000 : 5000);
+    pollTimer = setTimeout(() => {
+      pollTimer = 0;
+      if (selected !== me || tx !== myTx || document.visibilityState !== 'visible') return;
+      readTx();
+    }, delay);
   }
   // A send is answered by any of: (a) an assistant message after the send-time baseline (any kind — empty-text
   // approval/widget cards count, the old text/attachments requirement missed them); (b) activity idle with an
@@ -1821,7 +1841,7 @@
       tx.showing = true;
       renderTx();
       // Reflect the send on the page/status right away instead of waiting for the next poll tick.
-      lastPoll = Date.now(); readTx(); loadStatus(!!nodeOf(target.site));
+      readTx(); loadStatus(!!nodeOf(target.site));
     } catch (e) {
       toast('发送失败：' + e.message, 'error');
       // Put the draft back (unless the user already typed something new) so a failed send loses nothing.
@@ -1888,20 +1908,13 @@
       if (dlgs.length) dlgs[dlgs.length - 1].remove();
     }
   });
-  // Transcript polling: every 1.5s while a reply is awaited, otherwise every 5s (local) / 8s (remote) while shown.
-  let lastPoll = 0;
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadStatus(); if (selected) readTx(); } });
-  setInterval(() => {
-    if (document.visibilityState !== 'visible') return;
-    if (!selected) return;
-    // A remote site costs a round trip to the peer hub on every poll, so idle remote polls stay slower.
-    // Adaptive: a reply being awaited or the page generating -> 1.5 s; otherwise idle pages need far fewer
-    // polls (local 5 s, remote 8 s — each remote one is a round trip through the peer hub too). Reads are
-    // signature-shortcut when unchanged, so the busy cadence costs one small eval per tick.
-    const busy = !!tx.activity?.busy || tx.activity?.awaiting;
-    const every = (awaiting.has(chatKeyOf(selected)) || busy) ? 1500 : (nodeOf(selected.site) ? 8000 : 5000);
-    if (Date.now() - lastPoll >= every) { lastPoll = Date.now(); readTx(); }
-  }, 1000);
+  // Transcript updates: CDP page events (SSE "page") trigger reads directly; chained polling (see
+  // schedulePoll) is the fallback for Browse mode, lost events, and idle calibration.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') { loadStatus(); if (selected) readTx(); }
+    else { clearTimeout(pollTimer); pollTimer = 0; }
+  });
+  schedulePoll();
 
 
   // ---- status ----
@@ -1984,7 +1997,8 @@
         else if (el) el.remove(); }
       setText($('#cfgpath'), s.configPath);
       const r = s.relay || {};
-      setHtml($('#relay'), esc(`${r.connected ? '已连接' : '未连接'} · ${r.relay?.endpoint ?? '-'} · 扩展 ${r.extension?.version ?? '-'} · 浏览器 ${r.extension?.browserConnected ? (r.extension.browsers || []).map((b) => (typeof b === 'string' ? b : b.id || b.name || JSON.stringify(b))).join(', ') : '-'}`) + (r.error ? `<div style="color:var(--err)">${esc(r.error)}</div>` : ''));
+      const pe = r.pageEvents && Object.keys(r.pageEvents).length ? ' · 页面事件 ' + Object.entries(r.pageEvents).map(([k, v]) => k + ':' + v).join(', ') : '';
+      setHtml($('#relay'), esc(`${r.connected ? '已连接' : '未连接'} · ${r.relay?.endpoint ?? '-'} · 扩展 ${r.extension?.version ?? '-'} · 浏览器 ${r.extension?.browserConnected ? (r.extension.browsers || []).map((b) => (typeof b === 'string' ? b : b.id || b.name || JSON.stringify(b))).join(', ') : '-'}${pe}`) + (r.error ? `<div style="color:var(--err)">${esc(r.error)}</div>` : ''));
       const tbs = Array.isArray(s.tabs) ? s.tabs : [];
       { const siteIds = new Set((s.sites || []).map((x) => x.tab)); const optLabel = (t) => [t.keepVisible ? '常显' : '', t.keepOpen ? '常开' : '', t.lent ? '借出中' : ''].filter(Boolean).join(' · ') || '—';
         const tabsChanged = setHtml($('#tabs tbody'), tbs.map((t) => { const id = String(t.id || t.tab || ''); const site = siteIds.has(id); const isConsole = String(t.url || '').startsWith(location.origin);
@@ -2094,6 +2108,22 @@
       if (selected && e.chatKey === chatKeyOf(selected)) readTx();
     });
     es.addEventListener('inbound', (ev) => { if (live) addLog(JSON.parse(ev.data)); });
+    // CDP page-change event (local observer, or a peer's forwarded over fed/events): re-read now
+    // instead of waiting out the poll chain. Trailing-throttled; readTx itself is overlap-guarded.
+    es.addEventListener('page', (ev) => {
+      if (!live) return;
+      const e = JSON.parse(ev.data);
+      if (!e.site) return;
+      pageEventAt.set(e.site, Date.now());
+      if (selected && e.site === selected.site) {
+        clearTimeout(connect.pageTimer);
+        connect.pageTimer = setTimeout(() => { if (selected && e.site === selected.site) { readTx(); loadStatus(!!nodeOf(e.site)); } }, 250);
+      } else {
+        // Another site/tab changed: refresh status dots, throttled.
+        clearTimeout(connect.pageStatusTimer);
+        connect.pageStatusTimer = setTimeout(() => loadStatus(), 1000);
+      }
+    });
     // The hub writes a "live" event after the replay; everything before it is history, everything after it is news.
     es.addEventListener('live', () => { live = true; });
     es.onerror = () => { es.close(); live = false; setTimeout(connect, 3000); };
