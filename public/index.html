@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <style>
   :root {
-    --bw:640px; /* chat content max width on desktop; the header select overrides it */
+    --bw:clamp(560px,55vw,880px); /* chat content max width: adaptive to viewport, no user setting */
     --sidew:280px; /* sidebar width; drag the divider, persisted */
     --bg:#171717; --panel:#1e1e1e; --panel2:#262626; --line:#333333; --fg:#ececec; --mut:#a3a3a3;
     --acc:#6ea8fe; --accfg:#0b1220; --ok:#3ecf8e; --warn:#f5b454; --err:#ff6b6b; --input:#1e1e1e; --me:#2f2f2f; --mefg:#ececec; --them:transparent; --logbg:#0b0d11; --sel:#2a2a2a; --colbg:#181819; --comp-bg:rgba(37,48,60,.76); --comp-sh:0 2px 8px rgba(0,0,0,.35), 0 2px 16px rgba(0,0,0,.25); --comp-hover:rgba(255,255,255,.08); --send:#ececec; --sendfg:#171717; --cap:#8f97a7; --sh:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.22); --hover:rgba(255,255,255,.06);
@@ -164,7 +164,6 @@
   button.icon { padding:5px 9px; line-height:1.2; min-width:30px; text-align:center; }
   button.icon.on { color:var(--acc); border-color:var(--acc); }
   select.icon { background:transparent; color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:4px 6px; font:inherit; font-size:12.5px; cursor:pointer; }
-  #bwSel { flex:none; color:var(--mut); font-size:12px; border:0; }
   button.ghost.sm, button.choice { font-size:12px; padding:3px 8px; border-radius:6px; }
   /* A single scroll area keeps search and refresh available for long lists. */
   .col.list { background:color-mix(in srgb,var(--panel2) 74%,var(--panel)); border-right:1px solid var(--line); }
@@ -358,7 +357,7 @@
     .row .att { max-width:100%; }
     header { padding:0 10px; gap:10px; height:46px; }
     header h1 { font-size:14px; gap:6px; }
-    header #uptime, #bwSel, #goHome { display:none; }
+    header #uptime, #goHome { display:none; }
     nav { margin-left:auto; gap:0; }
     nav button { padding:0 8px; }
     header .tools { margin-left:0; gap:0; }
@@ -400,7 +399,7 @@
   :root { color-scheme:light dark; }
   [data-theme=light] { color-scheme:light; }
   [data-theme=dark] { color-scheme:dark; }
-  .tx.home :is(#conv,.ft,#pending,#bwSel,#goHome) { display:none !important; }
+  .tx.home :is(#conv,.ft,#pending,#goHome) { display:none !important; }
   .tx:not(.home) .overview { display:none; }
   .overview { flex:1; display:flex; flex-direction:column; overflow:auto; padding:24px 32px; }
   .launch { margin:auto; width:min(650px,100%); padding-bottom:6vh; }
@@ -562,7 +561,6 @@
           <b id="taskTitle">会话概览</b>
           <span class="hint" id="taskUrl"></span>
           <button class="icon" id="collapseToggle" type="button" aria-label="启用长消息折叠" aria-pressed="false" title="长消息折叠：关闭（默认展开）"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h12M4 13h9M4 17h7M16 14l4 3-4 3"/></svg></button>
-          <select id="bwSel" aria-label="内容宽度" class="icon" title="对话内容最大宽度（仅桌面）"><option value="520">520 px</option><option value="640">640 px</option><option value="760">760 px</option><option value="960">960 px</option></select>
         </div>
         <div class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><span class="ameta"></span><button id="stopBtn" type="button" hidden title="停止当前回复">■ 停止</button></div>
         <div class="overview">
@@ -647,12 +645,6 @@
   themeBtn.onclick = () => { theme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system'; localStorage.setItem(LS.theme, theme); applyTheme(); };
   // In system mode the CSS media query tracks the OS by itself; nothing to repaint (icon shows the mode).
 
-  // ---- bubble width (desktop only; phones keep a share of the screen) ----
-  { const sel = $('#bwSel'); const sizes = [520, 640, 760, 960];
-    const applyBw = (v) => { document.documentElement.style.setProperty('--bw', v + 'px'); sel.value = String(v); };
-    sel.onchange = () => { const v = Number(sel.value); if (!sizes.includes(v)) return; localStorage.setItem('agent_bridge_bubble', String(v)); applyBw(v); };
-    const saved = Number(localStorage.getItem('agent_bridge_bubble'));
-    applyBw(sizes.includes(saved) ? saved : 760); }
 
   // ---- sidebar width: drag the divider (or ←/→ when focused), double-click resets; persisted ----
   { const SIDE_KEY = 'agent_bridge_sidew', SIDE_DEF = 280;
