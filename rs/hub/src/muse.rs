@@ -107,14 +107,15 @@ impl MuseAdapter {
     }
 
     async fn current_thread_name(&self) -> Result<Option<String>> {
-        let row = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const r = document.querySelector('[data-testid="hatch-thread-row"][aria-current="page"], [data-testid="hatch-thread-row"][current="page"]'); if (!r) return ''; const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '') : ''; })()"#).await.unwrap_or(Value::Null);
+        let row = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const r = document.querySelector('[data-testid="hatch-thread-row"][aria-current="page"], [data-testid="hatch-thread-row"][current="page"], [data-testid="hatch-thread-row"][aria-selected="true"]'); if (!r) return ''; const t = r.querySelector('[title]'); const a = t ? (t.getAttribute('title') || '').trim() : ''; return a || (r.textContent || '').replace(/\s+/g, ' ').trim(); })()"#).await.unwrap_or(Value::Null);
         let row = row.as_str().unwrap_or("").trim().to_string();
         if !row.is_empty() { return Ok(Some(row)); }
         let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await.unwrap_or_default();
         let url = self.base().url().await.unwrap_or_default();
         static H1: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "([^"]+)" \[level=1\]"#).unwrap());
         static H2: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "([^"]+)" \[level=2\]"#).unwrap());
-        Ok(H1.captures(&o).or_else(|| H2.captures(&o)).map(|c| c[1].to_string()).or(if url.is_empty() { None } else { Some(url) }))
+        let _ = url;
+        Ok(H1.captures(&o).or_else(|| H2.captures(&o)).map(|c| c[1].to_string()))
     }
 
     async fn last_user_id(&self) -> String {
@@ -424,42 +425,71 @@ impl SiteAdapter for MuseAdapter {
             self.thread_urls.lock().insert(task.name.clone(), u.clone());
             return Ok(());
         }
-        // Open by clicking the sidebar row. The synthetic click is reliable on a settled page (8/8 by hand) but the
-        // hub clicks right after ensure_ready/panel_outline, while the sidebar may still be hydrating: the click can
-        // land on a stale element and muse ignores it. So: click, wait up to 3 s for the URL to change to a thread,
-        // and verify the ACTIVE row carries this task's name — else click again (3 attempts).
+        // Open by clicking the sidebar row, in escalating layers (a real case: synthetic clicks on "runner"
+        // were ignored 3x — isTrusted=false events, a click point at the row's top edge under a hover layer,
+        // or the handler living on an inner button/link can each cause that):
+        //   1. synthetic Pointer/Mouse events on the row (fast, usually works on a settled page);
+        //   2. trusted click via browse.click(ref) (CDP input events; ref from a fresh panel_outline);
+        //   3. navigate the row's /thread/ href if it has one, else synthetic click on its clickable child
+        //      at the row centre.
+        // Success = the ACTIVE row carries this name (URL may rightly not change if we were already there),
+        // or the URL moved to a new thread while the active name is unreadable.
         let base = self.name_parts(&task.name).0;
-        // Already showing this thread? Then there is nothing to click (and the loop below would wait 3×3 s on a
-        // URL that rightly never changes).
-        if let Some(active) = self.current_thread_name().await.ok().flatten() { if self.name_parts(&active).0 == base || active == task.name { let u = self.base().url().await?; if u.contains("/thread/") { self.thread_urls.lock().insert(task.name.clone(), u); return Ok(()); } } }
+        let matches = |active: &Option<String>| active.as_deref().map(|a| self.name_parts(a).0 == base || a == task.name).unwrap_or(false);
+        if matches(&self.current_thread_name().await.ok().flatten()) { let u = self.base().url().await?; if u.contains("/thread/") { self.thread_urls.lock().insert(task.name.clone(), u); return Ok(()); } }
         let mut url = String::new();
+        let mut verified = false;
         for attempt in 0..3 {
             let before = self.base().url().await.unwrap_or_default();
             let o = self.panel_outline().await?;
             let r = self.side_chat_ref(&o, &task.name);
             let (b, i, _) = self.name_parts(&task.name);
-            let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i}).to_string())])?;
-            let mut opened = Value::Null;
-            for k in 0..8 {
-                opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
-                if opened.as_str() == Some("ok") { break; }
-                if k < 7 { tokio::time::sleep(std::time::Duration::from_millis(400)).await; }
+            let eval_mode = |mode: &str| { let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i, "mode": mode}).to_string())]); async move { let js = js?; let v = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?; Ok::<Value, anyhow::Error>(serde_json::from_str(v.as_str().unwrap_or("{}")).unwrap_or(Value::Null)) } };
+            let mut diag = String::new();
+            let mut acted = false;
+            if attempt == 1 {
+                if let Ok(d) = eval_mode("probe").await { diag = format!("rect={} hit={} active=\"{}\" {}", d["rect"], d["hit"].as_str().unwrap_or("?"), d["active"].as_str().unwrap_or(""), d["href"].as_str().unwrap_or("")); }
+                // Trusted click; a stale ref gets one fresh outline + retry before giving up on this layer.
+                let mut target = r.clone();
+                for k in 0..2 {
+                    let Some(t) = target.clone() else { break };
+                    match self.ctx.browse.click(&self.ctx.tab_id, &t).await {
+                        Ok(_) => { acted = true; break; }
+                        Err(e) => { (self.ctx.log)(format!("open by name: trusted click failed for \"{}\" ({e})", task.name)); if k == 0 { let o2 = self.panel_outline().await?; target = self.side_chat_ref(&o2, &task.name); } }
+                    }
+                }
             }
-            if opened.as_str() != Some("ok") || r.is_none() {
-                let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
-                (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
-                bail!("muse: side chat \"{}\" not found", task.name);
+            if !acted {
+                let mode = if attempt == 2 { "child" } else { "row" };
+                let mut opened = Value::Null;
+                for k in 0..8 {
+                    opened = eval_mode(mode).await?;
+                    if opened["status"].as_str() != Some("none") { break; }
+                    if k < 7 { tokio::time::sleep(std::time::Duration::from_millis(400)).await; }
+                }
+                diag = format!("rect={} hit={} active=\"{}\" {}", opened["rect"], opened["hit"].as_str().unwrap_or("?"), opened["active"].as_str().unwrap_or(""), if opened["href"].as_str().map(|h| !h.is_empty()).unwrap_or(false) { "thread-link" } else { "" });
+                match opened["status"].as_str() {
+                    Some("ok") => acted = true,
+                    Some("href") => { let href = opened["href"].as_str().unwrap_or_default().to_string(); self.ctx.browse.navigate(&self.ctx.tab_id, &href).await?; acted = true; }
+                    _ => {
+                        let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
+                        (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
+                        bail!("muse: side chat \"{}\" not found", task.name);
+                    }
+                }
             }
             self.base().wait_for(|| async { let u = self.base().url().await?; Ok(u.contains("/thread/") && u != before) }, 2_000, true).await?;
             url = self.base().url().await?;
-            if !url.contains("/thread/") || url == before { (self.ctx.log)(format!("open by name: click ignored for \"{}\" (attempt {}), still at {}", task.name, attempt + 1, &url[..url.len().min(50)])); continue; }
-            // Verify we are on the RIGHT thread: the active sidebar row must carry this name.
-            let active = self.current_thread_name().await.unwrap_or_default();
-            let active_base = active.as_deref().map(|a| self.name_parts(a).0).unwrap_or_default();
-            if active_base == base || active.as_deref() == Some(task.name.as_str()) { break; }
-            (self.ctx.log)(format!("open by name: landed on \"{}\" instead of \"{}\" (attempt {}), retrying", active.unwrap_or_default(), task.name, attempt + 1));
+            let active = self.current_thread_name().await.ok().flatten();
+            if url.contains("/thread/") && matches(&active) { verified = true; break; }
+            if !url.contains("/thread/") || url == before {
+                (self.ctx.log)(format!("open by name: click ignored for \"{}\" (attempt {}, layer {}), still at {} [{diag}]", task.name, attempt + 1, attempt + 1, &url[..url.len().min(50)]));
+                continue;
+            }
+            if active.as_deref().map(|a| a.trim().is_empty()).unwrap_or(true) { verified = true; break; }
+            (self.ctx.log)(format!("open by name: landed on \"{}\" instead of \"{}\" (attempt {}), retrying [{diag}]", active.unwrap_or_default(), task.name, attempt + 1));
         }
-        if !url.contains("/thread/") { bail!("muse: could not open side chat \"{}\" (the sidebar click was ignored 3 times)", task.name); }
+        if !verified || !url.contains("/thread/") { bail!("muse: could not open side chat \"{}\" (sidebar click ignored through all 3 layers)", task.name); }
         self.thread_urls.lock().insert(task.name.clone(), url);
         Ok(())
     }
