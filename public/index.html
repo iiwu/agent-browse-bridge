@@ -489,12 +489,35 @@
   .ctab .cx { opacity:0; }
   .ctab:hover .cx, .ctab.active .cx, .ctab:focus-within .cx { opacity:1; }
   @media (max-width:820px) { .ctab .cx { opacity:1; } .ctab .cs { display:none; } }
-  /* overview: quiet list, no decoration */
-  .launch { width:min(560px,100%); padding-bottom:10vh; }
-  .launch h2 { text-align:left; font-size:17px; font-weight:600; margin:0 0 14px; }
+  /* overview: centred column aligned with the chat column, quiet section label, tab-style rows */
+  .overview { align-items:center; justify-content:flex-start; padding:16vh 24px 24px; }
+  .launch { margin:0; width:min(var(--bw),100%); padding-bottom:0; }
+  .launch h2 { text-align:left; font-size:12px; font-weight:600; letter-spacing:.08em; color:var(--mut); margin:0 0 8px; padding:0 12px; }
   #quick { display:flex; flex-direction:column; gap:2px; }
-  .shortcut { border:0; background:transparent; border-radius:10px; padding:10px 12px; gap:3px; }
+  #quick .hint { text-align:left; padding:10px 12px; color:var(--mut); font-size:13.5px; }
+  .shortcut { border:0; background:transparent; border-radius:10px; padding:11px 12px; display:flex; align-items:center; gap:9px; width:100%; }
   .shortcut:hover { background:var(--hover); border-color:transparent; }
+  .shortcut .adot { flex:0 0 auto; width:8px; height:8px; border-radius:50%; background:var(--mut); }
+  .shortcut .adot.idle { background:var(--ok); }
+  .shortcut .adot.busy { background:var(--acc); animation:ab-pulse 1.2s ease-in-out infinite; }
+  .shortcut .adot.await { background:var(--warn); border-radius:2px; transform:rotate(45deg) scale(.9); }
+  .shortcut .adot.blocked { background:var(--err); }
+  .shortcut .adot.offline { background:transparent; border:1.5px solid var(--mut); width:6px; height:6px; }
+  .shortcut .provider { width:18px; height:18px; border-radius:5px; font-size:10px; }
+  .shortcut .provider.muse { color:#7c5cd6; background:color-mix(in srgb,#7c5cd6 14%,var(--panel)); }
+  .shortcut .provider.hark { color:#0e8a7b; background:color-mix(in srgb,#0e8a7b 14%,var(--panel)); }
+  .shortcut b { flex:1; min-width:0; font-size:14.5px; font-weight:550; }
+  .shortcut small { margin-left:auto; color:var(--mut); font-size:12px; white-space:nowrap; }
+  .shortcut small::before { content:none; }
+  .skel { display:flex; align-items:center; gap:9px; padding:11px 12px; }
+  .skel i { display:block; border-radius:6px; background:var(--sel); animation:ab-skel 1.4s ease-in-out infinite; }
+  .skel .sk-dot { width:8px; height:8px; border-radius:50%; }
+  .skel .sk-badge { width:18px; height:18px; border-radius:5px; }
+  .skel .sk-name { height:13px; }
+  .skel .sk-meta { height:11px; width:64px; margin-left:auto; }
+  @keyframes ab-skel { 0%,100% { opacity:.45; } 50% { opacity:.9; } }
+  @media (prefers-reduced-motion: reduce) { .skel i, .shortcut .adot.busy { animation:none; } }
+  @media (max-width:820px) { .overview { padding:10vh 14px 20px; } .launch { width:100%; } }
   /* settings: one column, sub-nav left (top on phones), sections separated by space */
   .set-back { position:fixed; inset:0; z-index:90; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:22px; }
   .set-back[hidden] { display:none; }
@@ -598,7 +621,7 @@
         <div class="overview">
           <div class="launch">
             <h2>继续对话</h2>
-            <div id="quick"><div class="hint">正在读取会话…</div></div>
+            <div id="quick" aria-busy="true"><div class="skel" aria-hidden="true"><i class="sk-dot"></i><i class="sk-badge"></i><i class="sk-name" style="width:42%"></i><i class="sk-meta"></i></div><div class="skel" aria-hidden="true"><i class="sk-dot"></i><i class="sk-badge"></i><i class="sk-name" style="width:58%"></i><i class="sk-meta"></i></div><div class="skel" aria-hidden="true"><i class="sk-dot"></i><i class="sk-badge"></i><i class="sk-name" style="width:35%"></i><i class="sk-meta"></i></div><div class="skel" aria-hidden="true"><i class="sk-dot"></i><i class="sk-badge"></i><i class="sk-name" style="width:50%"></i><i class="sk-meta"></i></div></div>
           </div>
         </div>
         <div class="body" id="conv"></div>
@@ -1154,13 +1177,19 @@
       const button = document.createElement('button');
       button.className = 'shortcut'; button.dataset.family = familyOf(site);
       button.title = task.name + (blocked ? ' · ' + blocked : '');
-      button.innerHTML = '<span>' + provider(site) + esc(siteName(site)) + '<small class="' + state + '">' + label + '</small></span>' +
-        '<span><b>' + esc(task.name) + '</b><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span>';
+      const dotCls = state === 'off' ? (peerOffline(site) ? 'offline' : 'blocked') : state;
+      button.innerHTML = '<span class="adot ' + dotCls + '"></span>' +
+        '<span class="provider ' + familyOf(site) + '" aria-hidden="true">' + esc(familyOf(site)[0]?.toUpperCase()) + '</span>' +
+        '<b>' + esc(task.name) + '</b><small>' + esc(siteName(site)) + (label === '打开' ? '' : ' · ' + esc(label)) + '</small>';
       button.onclick = () => selectTask({ site, name:task.name, url:task.url });
       buttons.push(button);
     }
+    quick.removeAttribute('aria-busy');
     if (buttons.length) quick.replaceChildren(...buttons);
-    else quick.replaceChildren(Object.assign(document.createElement('div'), { className:'hint', textContent:overviewHint }));
+    else if (overviewHint === '正在读取会话…') {
+      quick.setAttribute('aria-busy', 'true');
+      quick.innerHTML = ['42%','58%','35%','50%'].map((w) => '<div class="skel" aria-hidden="true"><i class="sk-dot"></i><i class="sk-badge"></i><i class="sk-name" style="width:' + w + '"></i><i class="sk-meta"></i></div>').join('');
+    } else quick.replaceChildren(Object.assign(document.createElement('div'), { className:'hint', textContent:overviewHint }));
   }
   function renderTasks() {
     const list = $('#taskList'); list.innerHTML = '';
