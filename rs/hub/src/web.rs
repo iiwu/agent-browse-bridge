@@ -232,7 +232,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         return Ok(sse(deps));
     }
     if method == Method::GET && path == "/api/status" {
-        return Ok(jresp(StatusCode::OK, status(deps.clone()).await));
+        return Ok(jresp(StatusCode::OK, status(deps.clone(), q.get("remote").map(|v| v == "1").unwrap_or(false)).await));
     }
     if method == Method::GET && path == "/api/version" {
         // Force a fresh check (the console's "check for updates" button).
@@ -658,7 +658,7 @@ async fn mcp_call(deps: Arc<WebDeps>, id: Value, name: &str, args: &Value) -> Va
                 Ok((text, Some(structured)))
             }
             "status" => {
-                let s = status(deps.clone()).await;
+                let s = status(deps.clone(), false).await;
                 let subset = json!({
                     "activity": s["activity"], "authRequired": s["authRequired"], "lastPing": s["lastPing"],
                     "heartbeatSeconds": s["heartbeatSeconds"], "current": s["current"], "caps": s["caps"],
@@ -953,7 +953,7 @@ async fn refresh_remote(deps: Arc<WebDeps>, node: String, name: String) {
     if let Some(e) = remote_cache().lock().get_mut(&node) {
         e.refreshing = false;
         match got {
-            Ok(v) => { e.value = normalize_remote(&name, &node, &v); e.next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(4); }
+            Ok(v) => { e.value = normalize_remote(&name, &node, &v); e.next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(2); }
             // Keep the last good maps under remote[] for diagnosis, but online=false stops the top-level
             // merge below from presenting stale busy/auth state as current truth.
             Err(err) => { e.value["online"] = json!(false); e.value["error"] = json!(err.to_string()); e.next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(10); }
@@ -965,7 +965,7 @@ async fn refresh_remote(deps: Arc<WebDeps>, node: String, name: String) {
 ///   activities: {<qualifiedSite>: activity}, authRequired: {<qualifiedSite>: bool},
 ///   lastPing: {<qualifiedSite>: epochSec}, blocked/caps/current likewise, sites: [{site, tab, browser}] } }
 /// Synchronous and cache-only; stale entries refresh in the background.
-fn remote_status(deps: &Arc<WebDeps>) -> Value {
+fn remote_status(deps: &Arc<WebDeps>, force: bool) -> Value {
     let peers = deps.fed.peers();
     let mut out = serde_json::Map::new();
     let mut spawn: Vec<(String, String)> = Vec::new();
@@ -975,7 +975,7 @@ fn remote_status(deps: &Arc<WebDeps>) -> Value {
         for p in &peers {
             let e = cache.entry(p.node.clone()).or_insert_with(|| RemoteEntry { value: remote_placeholder(&p.name), next_refresh: std::time::Instant::now(), refreshing: false });
             e.value["name"] = json!(p.name);
-            if !e.refreshing && std::time::Instant::now() >= e.next_refresh { e.refreshing = true; spawn.push((p.node.clone(), p.name.clone())); }
+            if !e.refreshing && (force || std::time::Instant::now() >= e.next_refresh) { e.refreshing = true; spawn.push((p.node.clone(), p.name.clone())); }
             out.insert(p.node.clone(), e.value.clone());
         }
     }
@@ -994,13 +994,13 @@ fn merge_remote(remote: &Value, dst: &mut Value, key: &str) {
     }
 }
 
-async fn status(deps: Arc<WebDeps>) -> Value {
+async fn status(deps: Arc<WebDeps>, force_remote: bool) -> Value {
     // The three legs are independent (relay state / current tasks / activity); run them concurrently
     // instead of serially. Per-tab relay calls still serialize inside browse, so this mainly overlaps
     // relay status with page evals and sites with each other. Remote peer state comes from the cache
     // (remote_status never blocks on a peer).
     let (relay, current, activities) = tokio::join!(deps.browse.status(), deps.sessions.current(), deps.sessions.activities());
-    let remote = remote_status(&deps);
+    let remote = remote_status(&deps, force_remote);
     let mut activity: Value = serde_json::to_value(&activities).unwrap_or_else(|_| json!({}));
     let mut blocked: Value = activities.iter().map(|(k, v)| (k.clone(), json!(v.blocked.clone().unwrap_or_default()))).collect::<serde_json::Map<String, Value>>().into();
     let mut caps: Value = deps.hub.sites().iter().map(|s| { let c = deps.hub.adapter(s).map(|a| a.caps()).unwrap_or_default(); (s.clone(), json!({"create": c.create, "stop": c.stop, "rename": c.rename, "archive": c.archive, "unarchive": c.unarchive, "del": c.del})) }).collect::<serde_json::Map<String, Value>>().into();
@@ -1066,4 +1066,51 @@ fn sse(deps: Arc<WebDeps>) -> Response<Boxed> {
     let stream = ReceiverStream::new(rx);
     let body: Boxed = http_body_util::combinators::BoxBody::new(http_body_util::StreamBody::new(stream));
     Response::builder().status(StatusCode::OK).header("content-type", "text/event-stream").header("cache-control", "no-store").header("connection", "keep-alive").body(body).unwrap()
+}
+
+#[cfg(test)]
+mod remote_status_tests {
+    use super::*;
+    #[test]
+    fn normalize_and_merge_keys_align_with_task_list_keys() {
+        // Peer reports local keys; task lists qualify them the same way (qualify), so the merged
+        // activity keys must equal the selected.site keys the console holds.
+        let v = json!({
+            "version": "0.3.54",
+            "activities": { "muse@edge-dell": {"busy": true, "text": "working"}, "hark": {"busy": false} },
+            "authRequired": {}, "lastPing": {}, "blocked": {},
+            "caps": { "muse@edge-dell": {"stop": true} },
+            "current": { "muse@edge-dell": {"name": "runner"} },
+            "sites": [{"site": "muse@edge-dell", "tab": "muse", "browser": "edge-dell"}],
+        });
+        let node = "0123456789abcdef";
+        let remote = json!({ node: normalize_remote("DELL", node, &v) });
+        let mut activity = json!({});
+        merge_remote(&remote, &mut activity, "activities");
+        assert_eq!(activity["muse@edge-dell@0123456789abcdef"]["busy"], json!(true));
+        assert!(activity.get("hark@@0123456789abcdef").is_some());
+        // Same keys the task-list path produces for the selected task.
+        assert_eq!(Federate::qualify("muse@edge-dell", node), "muse@edge-dell@0123456789abcdef");
+        assert_eq!(Federate::qualify("hark", node), "hark@@0123456789abcdef");
+        let mut caps = json!({});
+        merge_remote(&remote, &mut caps, "caps");
+        assert_eq!(caps["muse@edge-dell@0123456789abcdef"]["stop"], json!(true));
+    }
+    #[test]
+    fn normalize_old_peer_status_activity_field() {
+        // Older peers have no fed/status; their /api/status map is `activity`, version is an object.
+        let v = json!({ "version": {"current": "0.3.37"}, "activity": { "muse": {"busy": true} }, "sites": [] });
+        let n = normalize_remote("HP", "node1", &v);
+        assert_eq!(n["version"], json!("0.3.37"));
+        assert_eq!(n["activities"]["muse@@node1"]["busy"], json!(true));
+    }
+    #[test]
+    fn own_site_key_filter() {
+        assert!(is_own_site_key("muse"));
+        assert!(is_own_site_key("muse@edge-dell"));
+        assert!(is_own_site_key("muse@main")); // CDP profile name
+        assert!(!is_own_site_key("muse@0123456789abcdef")); // mis-qualified peer-of-peer
+        assert!(!is_own_site_key("muse@edge@0123456789abcdef"));
+        assert!(!is_own_site_key("@0123456789abcdef"));
+    }
 }

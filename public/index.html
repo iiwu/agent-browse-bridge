@@ -938,13 +938,15 @@
   // Remote (peer) sites read the merged top-level maps like local ones; their offline state is the
   // peer's (status.remote[node].online), never the local relay's — a local relay drop must not mark
   // a reachable peer's sites offline, and vice versa.
-  function agentStateOf(site) {
-    const act = status?.activity?.[site];
+  function agentStateOf(site, actOverride) {
+    const act = actOverride || status?.activity?.[site];
     if (!status) return { kind: 'offline', label: '页面离线', short: '离线' };
     const node = nodeOf(site);
     if (node) {
       const r = status.remote?.[node];
-      if (r && !r.online) return { kind: 'offline', label: '节点离线' + (r.error ? '：' + r.error : ''), short: '节点离线' };
+      if (!r) return { kind: 'offline', label: '节点未配对或已离线', short: '节点离线' };
+      if (!r.online) return { kind: 'offline', label: '节点离线' + (r.error && r.error !== 'pending' ? '：' + r.error : ''), short: '节点离线' };
+      if (!act) return { kind: 'offline', label: '远程状态同步中…', short: '同步中' };
     } else if (!status.relay?.connected) return { kind: 'offline', label: '页面离线', short: '离线' };
     if (status.authRequired?.[site]) return { kind: 'auth', label: '需重新登录', short: '需登录' };
     const blocked = act?.blocked || status.blocked?.[site];
@@ -980,7 +982,7 @@
       return;
     }
     const site = selected.site;
-    const a = agentStateOf(site);
+    const a = agentStateOf(site, tx.showing ? tx.activity : null);
     bar.hidden = a.kind === 'idle'; // quiet when idle: the tab dot already says it
     const key = site + '|' + a.kind + '|' + a.label;
     if (agentSince.key !== key) agentSince = { key, at: Date.now() };
@@ -1679,7 +1681,7 @@
     restoreTask = null;
     if (selected && (selected.site !== t.site || selected.name !== t.name)) markSeen();
     $('.col.tx').classList.remove('home');
-    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); tabUnread.delete(tabKeyOf(t)); ensureTab(t); renderAgentBar(); renderChatTabs(); renderTasks();
+    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); tabUnread.delete(tabKeyOf(t)); ensureTab(t); renderAgentBar(); renderChatTabs(); renderTasks(); if (nodeOf(t.site)) loadStatus(true);
     const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true, unreadAfter: seenMap[chatKeyOf(t)] || '', below: 0 };
     renderTx();
     const me = selected, myTx = tx;
@@ -1693,7 +1695,7 @@
       }
     } catch (e) { if (selected === me) toast(e.message); }
     if (selected !== me || tx !== myTx) return;
-    myTx.opening = false; renderTx();
+    myTx.opening = false; renderTx(); renderAgentBar();
     if (awaiting.has(chatKeyOf(me))) await readTx();
   }
   async function readTx() {
@@ -1706,11 +1708,11 @@
       if (selected !== me || tx !== myTx) return;
       tx.showing = r.showing; tx.url = r.url || tx.url;
       tx.activity = r.showing ? r.activity || null : null;
-      if (r.unchanged) { clearAwaited(me, myTx); renderTx(); return; }
+      if (r.unchanged) { clearAwaited(me, myTx); renderTx(); renderAgentBar(); return; }
       if (r.showing) { const before = tx.messages.length; mergeTx(r.messages); if (tx.messages.length > before) tx.hasMoreOlder = r.hasMoreOlder; cachePut(me); }
       { const aw = awaiting.get(chatKeyOf(me)); const step = tx.activity && tx.activity.text; if (aw && step && aw.steps[aw.steps.length - 1] !== step) { aw.steps.push(step); if (aw.steps.length > 8) aw.steps.shift(); } }
       clearAwaited(me, myTx);
-      renderTx();
+      renderTx(); renderAgentBar();
     } catch (e) { /* transient */ }
     finally { myTx.reading = false; }
   }
@@ -1819,7 +1821,7 @@
       tx.showing = true;
       renderTx();
       // Reflect the send on the page/status right away instead of waiting for the next poll tick.
-      lastPoll = Date.now(); readTx(); loadStatus();
+      lastPoll = Date.now(); readTx(); loadStatus(!!nodeOf(target.site));
     } catch (e) {
       toast('发送失败：' + e.message, 'error');
       // Put the draft back (unless the user already typed something new) so a failed send loses nothing.
@@ -1962,10 +1964,11 @@
   // Keep the peer list fresh (another console may have paired/unpaired) without hammering: every 30 s, and on tab open.
   setInterval(() => { if (document.visibilityState === 'visible' && !DENIED) loadPeers(); }, 30000);
   loadPeers();
-  async function loadStatus() {
+  async function loadStatus(forceRemote) {
     if (DENIED) return;
     try {
-      const s = await api('GET', '/api/status'); status = s;
+      const s = await api('GET', '/api/status' + (forceRemote ? '?remote=1' : '')); status = s;
+      if (forceRemote) setTimeout(() => { if (document.visibilityState === 'visible') loadStatus(); }, 900);
       noteTabActivity(s); renderChatTabs();
       renderAgentBar();
       $('#hdot').className = 'dot ' + (s.relay?.connected ? 'ok' : 'err');
