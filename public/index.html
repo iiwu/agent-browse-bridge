@@ -219,6 +219,13 @@
   #set-peers code.tok { cursor:pointer; user-select:all; letter-spacing:.02em; }
   #set-peers code.tok:hover { color:var(--acc); }
   #set-peers p { margin:0 0 8px; line-height:1.5; }
+  #set-peers details.legacy { margin-top:18px; }
+  #set-peers details.legacy summary { cursor:pointer; color:var(--mut); font-size:13px; }
+  #set-peers .linkrow { display:flex; gap:8px; align-items:center; margin-top:6px; }
+  #set-peers .linkrow code { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; color:var(--mut); }
+  #set-peers .frow.wrap { flex-wrap:wrap; }
+  #set-peers .frow .grow { flex:2 1 180px; }
+  @media (max-width:820px) { #set-peers .frow { flex-wrap:wrap; } #set-peers table { font-size:12px; } }
   .sitegroup.remote .title .name { color:var(--mut); }
   .banner { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:7px 12px; margin:4px 0; color:var(--mut); display:flex; gap:8px; align-items:center; }
   #notices { position:fixed; z-index:55; right:12px; top:54px; width:min(380px,calc(100% - 24px)); max-height:45vh; overflow:auto; }
@@ -668,7 +675,7 @@
    <div class="settings">
     <div class="setnav" role="navigation" aria-label="设置分区">
       <button data-set="set-driver" class="active">驱动与连接</button>
-      <button data-set="set-peers">节点配对</button>
+      <button data-set="set-peers">远程节点</button>
       <button data-set="set-about">关于与更新</button>
     </div>
     <div class="setbody">
@@ -684,18 +691,25 @@
       <p class="hint cfgpathline">配置文件 <code id="cfgpath"></code></p>
     </div>
     <div class="setsec" id="set-peers">
-      <h2>节点配对</h2>
-      <p class="hint setlead">本节点 <span class="mono" id="fedNode">…</span> · 地址 <code id="fedAddr">?</code> · 访问令牌 <code id="fedToken" class="tok" title="点击复制">…</code></p>
-      <h3>接入其他 bridge</h3>
-      <p class="hint">输入对方 <code>ip:port</code> 生成 6 位 PIN，到对方的设置页输入确认。</p>
-      <div class="frow"><input id="peerAddr" type="text" placeholder="192.168.1.5:3220" autocomplete="off" spellcheck="false"><button class="primary" id="peerPairBtn">生成 PIN</button></div>
-      <div id="pairPin" class="pinbox" hidden><span class="hint">PIN</span><code id="pinText"></code><span class="hint" id="pinTtl"></span><button class="ghost sm" id="pinCancel">取消</button></div>
-      <h3>接受配对</h3>
-      <p class="hint">输入对方给的 PIN 确认。<b>确认前请认准来源</b>——配对后对方能读写你浏览器里的 muse / hark 会话。</p>
-      <div class="frow"><input id="peerJoinAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><input id="peerPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="PIN" autocomplete="off" aria-label="配对 PIN"><button class="primary" id="peerJoinBtn" disabled>确认配对</button></div>
-      <h3>已配对</h3>
-      <table id="peers"><thead><tr><th>名称</th><th>版本</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
-      <p class="hint">断开是双向的：对方那边也会看不到你。</p>
+      <h2>远程节点</h2>
+      <p class="hint setlead">本节点 <span class="mono" id="fedNode">…</span> · 地址 <code id="fedAddr">?</code></p>
+      <h3>远程节点（我控制的）</h3>
+      <p class="hint">粘贴对方生成的<b>远程访问链接</b>即可控制它——单向的：它因此<b>不能</b>反过来控制本机。</p>
+      <div class="frow"><input id="remoteLink" type="text" placeholder="http://192.168.1.5:3220/#remote=…" autocomplete="off" spellcheck="false" aria-label="远程访问链接"><button class="primary" id="remoteAddBtn">添加</button></div>
+      <table id="remotes"><thead><tr><th>名称</th><th>版本</th><th>地址</th><th></th></tr></thead><tbody></tbody></table>
+      <h3>本机远程访问（谁能控制我）</h3>
+      <p class="hint">为每台主控机器生成一条链接（标签填机器名），到那台机器上粘贴添加。持有链接者只能读写本机会话，<b>不能改配置、重启或管理密钥</b>；吊销/轮换后旧链接立即失效。链接含密钥，不要外发。</p>
+      <div class="frow wrap"><input id="accessLabel" type="text" placeholder="主控端标签，如 b" autocomplete="off" aria-label="主控端标签"><input id="accessHost" type="text" placeholder="本机局域网地址" autocomplete="off" spellcheck="false" aria-label="链接中的本机地址"><button class="primary" id="accessGenBtn">生成链接</button></div>
+      <div id="accessKeys"></div>
+      <details class="legacy" id="legacyPair">
+        <summary>旧配对（PIN，兼容保留）</summary>
+        <p class="hint">旧的双向 PIN 配对仍可用；新接入请用上面的访问链接。访问令牌 <code id="fedToken" class="tok" title="点击复制">…</code></p>
+        <div class="frow"><input id="peerAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><button class="primary" id="peerPairBtn">生成 PIN</button></div>
+        <div id="pairPin" class="pinbox" hidden><span class="hint">PIN</span><code id="pinText"></code><span class="hint" id="pinTtl"></span><button class="ghost sm" id="pinCancel">取消</button></div>
+        <div class="frow"><input id="peerJoinAddr" type="text" placeholder="对方 ip:port" autocomplete="off" spellcheck="false"><input id="peerPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="PIN" autocomplete="off" aria-label="配对 PIN"><button class="primary" id="peerJoinBtn" disabled>确认配对</button></div>
+        <table id="peers"><thead><tr><th>名称</th><th>版本</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
+        <p class="hint">旧配对是双向的；断开后两边同时忘记对方。若同一节点已用访问链接添加，旧配对条目会被它覆盖（移除远程节点后恢复）。</p>
+      </details>
     </div>
     <div class="setsec" id="set-about">
       <h2>关于与更新</h2>
@@ -718,8 +732,14 @@
   const LS = { token: 'agent_bridge_token', theme: 'agent_bridge_theme', chats: 'agent_bridge_chats', chat: 'agent_bridge_chat', log: 'agent_bridge_log', collapse: 'agent_bridge_collapse' };
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let TOKEN = localStorage.getItem(LS.token) || '';
-  const wantSettings = (location.hash.match(/settings=([\w-]+)/) || [])[1] || (location.hash === '#settings' ? 'set-driver' : '');
-  const m = location.hash.match(/token=([^&]+)/); if (m) { TOKEN = decodeURIComponent(m[1]); localStorage.setItem(LS.token, TOKEN); history.replaceState(null, '', location.pathname); }
+  // Directed access link (#remote=<key>): restricted identity — drive this node's sessions,
+  // no settings/config. Kept in sessionStorage only, never overwriting the console token.
+  let REMOTE_MODE = false;
+  const rm = location.hash.match(/remote=([^&]+)/);
+  if (rm) { REMOTE_MODE = true; TOKEN = decodeURIComponent(rm[1]); sessionStorage.setItem('agent_bridge_remote', TOKEN); history.replaceState(null, '', location.pathname); }
+  else if (sessionStorage.getItem('agent_bridge_remote') && !TOKEN) { REMOTE_MODE = true; TOKEN = sessionStorage.getItem('agent_bridge_remote'); }
+  const wantSettings = REMOTE_MODE ? '' : ((location.hash.match(/settings=([\w-]+)/) || [])[1] || (location.hash === '#settings' ? 'set-driver' : ''));
+  const m = location.hash.match(/token=([^&]+)/); if (m && !REMOTE_MODE) { TOKEN = decodeURIComponent(m[1]); localStorage.setItem(LS.token, TOKEN); history.replaceState(null, '', location.pathname); }
   // No token (or an invalid one) => refuse outright. No prompt, no retry.
   let DENIED = false;
   const deny = (title, detail) => {
@@ -805,6 +825,7 @@
   // (muse-style) so closing returns to the exact chat + draft. Sections deep-link by anchor id. ----
   let settingsOpen = false;
   function openSettings(anchor) {
+    if (REMOTE_MODE) return; // restricted identity: no settings surface at all
     const back = $('#settingsBack');
     if (!settingsOpen) { settingsOpen = true; back.hidden = false; loadConfig(); loadPeers(); }
     if (anchor) {
@@ -819,6 +840,7 @@
     $('#settingsBtn').focus();
   }
   $('#settingsBtn').onclick = () => openSettings();
+  if (REMOTE_MODE) { $('#settingsBtn').hidden = true; $('#diagBtn').hidden = true; document.title = 'agent-bridge · 远程访问'; }
   $('#settingsClose').onclick = closeSettings;
   $('#settingsBack').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeSettings(); });
   $('#settingsBack').addEventListener('keydown', (e) => {
@@ -1924,11 +1946,17 @@
 
   // ---- status ----
 
-  // ---- federation: paired peer hubs (protocol in rs/hub/src/federate.rs) ----
-  // Pairing: A types B's address -> A shows a PIN -> B's user types it -> both sides hold a pair token.
-  // The PIN lives in A's memory for 5 min, one-shot, 3 wrong tries cancel it. Never stored, never logged.
+  // ---- federation: directed remote access + legacy PIN pairing (rs/hub/src/federate.rs) ----
+  // Directed: the controlled node issues a per-controller key as a link; the controller pastes
+  // it here. One-way only. Legacy PIN pairing is symmetric and kept for compatibility.
   let pinTimer = null;
+  const verCell = (node) => { const r = status?.remote?.[node]; const ver = r?.online ? (r.version ? 'v' + r.version : '—') : '离线'; const old = r?.online && r.version && status?.version?.latest && r.version !== status.version.latest; return esc(ver) + (old ? ' <span class="hint">→ v' + esc(status.version.latest) + '</span>' : ''); };
+  const upgradeBtn = (node) => status?.remote?.[node]?.online ? `<button class="ghost sm" data-peerupdate="${esc(node)}">升级</button> ` : '';
+  function wireUpgrade(scope) {
+    scope.querySelectorAll('[data-peerupdate]').forEach((b) => b.onclick = async () => { b.disabled = true; b.textContent = '升级中…'; try { const r = await api('POST', '/api/fed/update', { node: b.dataset.peerupdate }); toast('远程节点正在升级到 v' + r.installing + '，稍后刷新'); } catch (e) { toast('远程升级失败：' + e.message, 'error'); b.disabled = false; b.textContent = '升级'; } });
+  }
   function renderPeers() {
+    if (REMOTE_MODE) { renderNodeTabs(); return; }
     const box = $('#pairPin');
     if (!fedInfo?.pin) { box.hidden = true; if (pinTimer) { clearInterval(pinTimer); pinTimer = null; } }
     else {
@@ -1941,19 +1969,99 @@
     renderNodeTabs();
     setText($('#fedNode'), fedInfo?.node ? fedInfo.node.name : '…');
     $('#fedNode').title = fedInfo?.node ? '节点 id ' + fedInfo.node.id : '';
-    setText($('#fedAddr'), location.hostname + ':' + location.port);
+    const hosts = fedInfo?.lanHosts || [];
+    setText($('#fedAddr'), (hosts[0] || location.hostname) + ':' + (fedInfo?.port || location.port));
+    const hostInput = $('#accessHost');
+    if (hostInput && !hostInput.value && hosts[0]) hostInput.value = hosts[0];
     const tok = $('#fedToken'); if (tok.__text !== TOKEN) { tok.__text = TOKEN; tok.textContent = TOKEN ? (TOKEN.slice(0, 6) + '…' + TOKEN.slice(-4)) : '（未设置）'; }
     if (!tok.__wired) { tok.__wired = true; tok.onclick = async () => { const ok = await copyText(TOKEN); toast(ok ? '已复制令牌' : '复制失败', ok ? undefined : 'error'); }; }
-    setHtml($('#peers tbody'), list.map((p) => { const r = status?.remote?.[p.node]; const ver = r?.online ? (r.version ? 'v' + r.version : '—') : '离线'; const old = r?.online && r.version && status?.version?.latest && r.version !== status.version.latest; return `<tr><td>${esc(p.name)}</td><td class="mono">${esc(ver)}${old ? ' <span class="hint">→ v' + esc(status.version.latest) + '</span>' : ''}</td><td class="mono" title="节点 id ${esc(p.node)}">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td>${r?.online ? `<button class="ghost sm" data-peerupdate="${esc(p.node)}">升级</button> ` : ''}<button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`; }).join('') || '<tr><td colspan=5 class="hint">还没有配对的 bridge</td></tr>');
+    // Remotes I control.
+    const remotes = fedInfo?.remotes || [];
+    setHtml($('#remotes tbody'), remotes.map((r) => `<tr><td>${esc(r.name)}${r.shadowedLegacy ? ' <span class="tag" title="同一节点还有旧 PIN 配对，已被访问链接覆盖">覆盖旧配对</span>' : ''}</td><td class="mono">${verCell(r.node)}</td><td class="mono" title="节点 id ${esc(r.node)}">${esc(r.addr)}</td><td>${upgradeBtn(r.node)}<button class="ghost sm" data-remoteaddr="${esc(r.node)}">改地址</button> <button class="ghost sm" data-removeremote="${esc(r.node)}">移除</button></td></tr>`).join('') || '<tr><td colspan=4 class="hint">还没有远程节点——在对方机器生成访问链接，粘贴到上面</td></tr>');
+    $('#remotes tbody').querySelectorAll('[data-removeremote]').forEach((b) => b.onclick = () => removeRemote(b.dataset.removeremote));
+    $('#remotes tbody').querySelectorAll('[data-remoteaddr]').forEach((b) => b.onclick = () => editRemoteAddr(b.dataset.remoteaddr));
+    wireUpgrade($('#remotes tbody'));
+    // Access keys I issued (who can control me). Links are rebuilt with the editable host field.
+    const keys = fedInfo?.accessKeys || [];
+    const host = ($('#accessHost')?.value || '').trim();
+    const linkOf = (k) => host && k.link ? k.link.replace(/^http:\/\/[^/]+/, 'http://' + (host.includes(':') && !host.endsWith(']') ? host : host + ':' + (fedInfo?.port || location.port))) : k.link;
+    setHtml($('#accessKeys'), keys.map((k) => `<div class="linkrow"><b>${esc(k.label || '未命名')}</b><span class="hint">${k.createdAt ? hm(k.createdAt) : ''}</span><code title="${esc(linkOf(k))}">${esc(linkOf(k))}</code><button class="ghost sm" data-copykey="${esc(k.id)}">复制链接</button><button class="ghost sm" data-rotatekey="${esc(k.id)}">轮换</button><button class="ghost sm" data-revokekey="${esc(k.id)}">吊销</button></div>`).join('') || '<p class="hint">还没有发出的访问链接</p>');
+    $('#accessKeys').querySelectorAll('[data-copykey]').forEach((b) => b.onclick = async () => { const k = keys.find((x) => x.id === b.dataset.copykey); const ok = k && await copyText(linkOf(k)); toast(ok ? '链接已复制，到主控端粘贴添加' : '复制失败', ok ? undefined : 'error'); });
+    $('#accessKeys').querySelectorAll('[data-revokekey]').forEach((b) => b.onclick = () => revokeKey(b.dataset.revokekey));
+    $('#accessKeys').querySelectorAll('[data-rotatekey]').forEach((b) => b.onclick = () => rotateKey(b.dataset.rotatekey));
+    // Legacy paired peers (source=pair; remotes shadow same-node entries in the unified list,
+    // so show legacy rows from the unified list only when not shadowed — shadowed ones are
+    // flagged in the remotes table above).
+    const legacy = list.filter((p) => p.source !== 'remote');
+    setHtml($('#peers tbody'), legacy.map((p) => `<tr><td>${esc(p.name)}</td><td class="mono">${verCell(p.node)}</td><td class="mono" title="节点 id ${esc(p.node)}">${esc(p.addr)}</td><td>${p.pairedAt ? hm(p.pairedAt) : ''}</td><td>${upgradeBtn(p.node)}<button class="ghost sm" data-unpair="${esc(p.node)}">断开</button></td></tr>`).join('') || '<tr><td colspan=5 class="hint">没有旧配对</td></tr>');
     $('#peers tbody').querySelectorAll('[data-unpair]').forEach((b) => b.onclick = () => unpairPeer(b.dataset.unpair));
-    $('#peers tbody').querySelectorAll('[data-peerupdate]').forEach((b) => b.onclick = async () => { b.disabled = true; b.textContent = '升级中…'; try { const r = await api('POST', '/api/fed/update', { node: b.dataset.peerupdate }); toast('远程节点正在升级到 v' + r.installing + '，稍后刷新'); } catch (e) { toast('远程升级失败：' + e.message, 'error'); b.disabled = false; b.textContent = '升级'; } });
-    // A pending PIN issued on the OTHER side is typed here: the address box is what the user typed for the peer.
+    wireUpgrade($('#peers tbody'));
     const pin = $('#peerPin').value.trim(), addr = $('#peerJoinAddr').value.trim();
     $('#peerJoinBtn').disabled = !(/^\d{6}$/.test(pin) && addr);
   }
   async function loadPeers() {
+    if (REMOTE_MODE) {
+      try { const r = await api('GET', '/api/fed/info'); fedInfo = { node: r.node, peers: [] }; } catch { fedInfo = { peers: [] }; }
+      renderNodeTabs(); return;
+    }
     try { const r = await api('GET', '/api/fed/peers'); fedInfo = { ...fedInfo, ...r }; } catch (e) { toast('读取节点失败：' + e.message, 'error'); }
     renderPeers();
+  }
+  $('#remoteAddBtn').onclick = async () => {
+    const link = $('#remoteLink').value.trim(); if (!link) { $('#remoteLink').focus(); return; }
+    const b = $('#remoteAddBtn'); b.disabled = true; b.textContent = '验证中…';
+    try {
+      const r = await api('POST', '/api/fed/remotes', { link });
+      toast((r.updated ? '已更新远程节点：' : '已添加远程节点：') + r.remote.name + (r.shadowedLegacy ? '（覆盖旧配对）' : ''));
+      $('#remoteLink').value = '';
+      await loadPeers(); loadTasks(false); loadStatus(true);
+    } catch (e) { toast('添加失败：' + e.message, 'error'); }
+    finally { b.disabled = false; b.textContent = '添加'; }
+  };
+  async function removeRemote(node) {
+    const r = (fedInfo?.remotes || []).find((x) => x.node === node);
+    if (!confirm('移除远程节点 ' + (r?.name || node) + '？只是本机不再控制它，不影响它那边。')) return;
+    try { await api('POST', '/api/fed/remotes/remove', { node }); toast('已移除'); await loadPeers(); loadTasks(false); }
+    catch (e) { toast('移除失败：' + e.message, 'error'); }
+  }
+  async function editRemoteAddr(node) {
+    const r = (fedInfo?.remotes || []).find((x) => x.node === node);
+    const addr = prompt('远程节点 ' + (r?.name || node) + ' 的新地址（ip:port）', r?.addr || '');
+    if (!addr || addr.trim() === r?.addr) return;
+    try {
+      const out = await api('POST', '/api/fed/remotes/addr', { node, addr: addr.trim() });
+      toast(out.verified ? '地址已更新并验证通过' : '地址已保存，但新地址暂时连不上/密钥未通过验证', out.verified ? undefined : 'error');
+      await loadPeers(); loadTasks(false); loadStatus(true);
+    } catch (e) { toast('改地址失败：' + e.message, 'error'); }
+  }
+  $('#accessHost').addEventListener('input', renderPeers);
+  $('#accessGenBtn').onclick = async () => {
+    const label = $('#accessLabel').value.trim(); if (!label) { $('#accessLabel').focus(); toast('先填主控端标签（如 b）', 'error'); return; }
+    const b = $('#accessGenBtn'); b.disabled = true;
+    try {
+      const r = await api('POST', '/api/fed/access-keys', { label, host: $('#accessHost').value.trim() || undefined });
+      $('#accessLabel').value = '';
+      await loadPeers();
+      const ok = await copyText(r.link);
+      toast(ok ? '链接已生成并复制，到 ' + label + ' 上粘贴添加' : '链接已生成，点「复制链接」取走');
+    } catch (e) { toast('生成失败：' + e.message, 'error'); }
+    finally { b.disabled = false; }
+  };
+  async function revokeKey(id) {
+    const k = (fedInfo?.accessKeys || []).find((x) => x.id === id);
+    if (!confirm('吊销给「' + (k?.label || id) + '」的访问链接？它将立即不能再控制本机。')) return;
+    try { await api('POST', '/api/fed/access-keys/revoke', { id }); toast('已吊销'); await loadPeers(); }
+    catch (e) { toast('吊销失败：' + e.message, 'error'); }
+  }
+  async function rotateKey(id) {
+    const k = (fedInfo?.accessKeys || []).find((x) => x.id === id);
+    if (!confirm('轮换「' + (k?.label || id) + '」的密钥？旧链接立即失效，需要把新链接重新粘贴到那台机器。')) return;
+    try {
+      const r = await api('POST', '/api/fed/access-keys/rotate', { id, host: $('#accessHost').value.trim() || undefined });
+      await loadPeers();
+      const ok = await copyText(r.link);
+      toast(ok ? '已轮换，新链接已复制' : '已轮换，点「复制链接」取新链接');
+    } catch (e) { toast('轮换失败：' + e.message, 'error'); }
   }
   $('#peerPairBtn').onclick = async () => {
     const addr = $('#peerAddr').value.trim(); if (!addr) { $('#peerAddr').focus(); return; }
@@ -1964,22 +2072,20 @@
   };
   $('#pinCancel').onclick = () => { fedInfo.pin = null; renderPeers(); };
   $('#peerJoinAddr').addEventListener('input', renderPeers);
-  // 6 digits typed -> submit; the field is a password control so shoulder-surfers see nothing.
   $('#peerPin').addEventListener('input', () => { renderPeers(); if ($('#peerJoinBtn').disabled === false) $('#peerJoinBtn').click(); });
   $('#peerJoinBtn').onclick = async () => {
     const addr = $('#peerJoinAddr').value.trim(), pin = $('#peerPin').value.trim();
     const b = $('#peerJoinBtn'); b.disabled = true; b.textContent = '配对中…';
-    try { const r = await api('POST', '/api/fed/join', { addr, pin }); toast('已配对：' + r.peer.name); $('#peerPin').value = ''; fedInfo.peers = [...(fedInfo.peers || []), { ...r.peer, addr }]; renderPeers(); loadTasks(false); }
+    try { const r = await api('POST', '/api/fed/join', { addr, pin }); toast('已配对：' + r.peer.name); $('#peerPin').value = ''; await loadPeers(); loadTasks(false); }
     catch (e) { toast('配对失败：' + e.message + (e.message.includes('not recognised') ? '（PIN 不对或已过期，请让对方重新生成）' : ''), 'error'); }
     finally { b.textContent = '确认配对'; renderPeers(); }
   };
   async function unpairPeer(node) {
     const p = peers().find((x) => x.node === node);
-    if (!confirm('断开与 ' + (p?.name || node) + ' 的配对？对方也会看不到你的站点。')) return;
-    try { await api('POST', '/api/fed/unpair', { node }); fedInfo.peers = (fedInfo.peers || []).filter((x) => x.node !== node); renderPeers(); loadTasks(false); toast('已断开'); }
+    if (!confirm('断开与 ' + (p?.name || node) + ' 的旧配对？对方也会看不到你的站点。')) return;
+    try { await api('POST', '/api/fed/unpair', { node }); toast('已断开'); await loadPeers(); loadTasks(false); }
     catch (e) { toast('断开失败：' + e.message, 'error'); }
   }
-  // Keep the peer list fresh (another console may have paired/unpaired) without hammering: every 30 s, and on tab open.
   setInterval(() => { if (document.visibilityState === 'visible' && !DENIED) loadPeers(); }, 30000);
   loadPeers();
   async function loadStatus(forceRemote) {
@@ -2029,14 +2135,14 @@
     const ar = $('#aboutReleases'); if (ar && v.releases) ar.href = v.releases;
     el.classList.toggle('up', up); el.classList.toggle('busy', busy);
     el.title = up ? '有新版本 v' + v.latest + '（点击下载并重启）' : (v.error ? '检查更新失败：' + v.error : '当前版本 v' + v.current + (v.checkedAt ? '（' + ago((Date.now() - v.checkedAt) / 1000) + '前检查）' : ''));
-    bar.classList.toggle('show', up || !!v.installing);
+    bar.classList.toggle('show', !REMOTE_MODE && (up || !!v.installing));
     if (up) {
       $('#updatetext').textContent = v.installing ? ('正在更新：' + v.installing + '，Hub 即将重启…') : ('新版本 v' + v.latest + ' 可用（当前 v' + v.current + '）。更新会下载并重启 Hub，约 1–2 秒。');
       $('#updatelink').href = v.releases;
       $('#updateNow').disabled = !!v.installing;
     }
   }
-  const checkVersion = async () => { try { const v = await api('GET', '/api/version'); paintVersion(v); } catch (e) { toast('检查更新失败：' + e.message, 'error'); } };
+  const checkVersion = async () => { if (REMOTE_MODE) return; try { const v = await api('GET', '/api/version'); paintVersion(v); } catch (e) { toast('检查更新失败：' + e.message, 'error'); } };
   const installUpdate = async () => {
     if (!versionInfo?.newer || !confirm('下载 v' + versionInfo.latest + ' 并重启 Hub？')) return;
     const b = $('#updateNow'); b.disabled = true; b.textContent = '下载中…';
@@ -2263,7 +2369,7 @@
     if (profiles.length) next.cdp = { profiles }; else delete next.cdp;
     return next;
   }
-  async function loadConfig() { try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
+  async function loadConfig() { if (REMOTE_MODE) return; try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
   async function save() {
     const names = collectProfiles().map((p) => p.name);
     if (names.some((n) => !n) || new Set(names).size !== names.length) {

@@ -43,3 +43,11 @@ web:                                 # 内置控制台 http://127.0.0.1:3220/#to
   # token: <固定 token>              # 不填则每次启动随机，打印在启动日志里；也可用环境变量 AGENT_BRIDGE_WEB_TOKEN
   # releaseToken: <github token>     # 私有仓库自更新用（repo 读权限）；也可用环境变量 AGENT_BRIDGE_RELEASE_TOKEN
   # releaseRepo: owner/repo          # 自更新的 GitHub 仓库（默认 o3ku/agent-browse-bridge）；fork 安装填 fork，如 iiwu/agent-browse-bridge
+
+# 有向远程访问（v0.3.59，通常由控制台「远程节点」页自动写入，不要手填密钥）：
+# remoteAccess:                     # 本机发出的访问密钥：谁持有谁能驱动本机会话（不能改配置/重启/管密钥）
+#   keys:
+#     - { id: <id>, label: b, key: <64位hex>, createdAt: <ms> }
+# remotes:                          # 本机控制的远程节点（粘贴对方访问链接添加；单向，不给对方任何权限）
+#   - { node: <对方节点id>, name: c, addr: 192.168.1.5:3220, key: <64位hex>, addedAt: <ms> }
+# 被控端需 web.host: 0.0.0.0（或局域网/Tailscale 地址）并放行防火墙 TCP 3220，主控端才能连入。

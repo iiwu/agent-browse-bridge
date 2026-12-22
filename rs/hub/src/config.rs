@@ -2,7 +2,7 @@
 //! (`browsers`, `channels`, `notify`, `web.enabled`) were removed, and an old config.yaml still carrying them
 //! parses fine (unknown fields are tolerated — no `deny_unknown_fields`) but earns a startup warning per key
 //! via [`dead_key_warnings`], so nobody thinks they still do something.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -24,6 +24,11 @@ pub struct Config {
     pub default_browser: Option<String>,
     pub tracker: Option<TrackerCfg>,
     pub web: Option<WebCfg>,
+    /// Directed remote access (v0.3.59): keys THIS node issued so other hubs/browsers can drive
+    /// it (one per controller, revocable), and `remotes` this node controls. Both live in
+    /// config.yaml (not .runtime) so a reinstall that keeps config.yaml keeps the relationships.
+    pub remote_access: Option<RemoteAccessCfg>,
+    pub remotes: Option<Vec<RemoteNodeCfg>>,
     pub heartbeat_minutes: Option<u64>,
     /// Page heartbeat interval in seconds (read-only eval per managed tab, keeps the page from being
     /// discarded by the browser while idle). Default 60; 0 disables.
@@ -115,6 +120,39 @@ pub struct WebCfg {
     /// to the fork so the 6 h check + console update button follow the fork's releases.
     #[serde(rename = "releaseRepo")]
     pub release_repo: Option<String>,
+}
+
+/// Keys this node issued for directed remote access: whoever holds a key may drive this node's
+/// sites (session surface only — never config/restart/key management). One key per controller
+/// (label = which machine), so revoking one controller does not disturb the others.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteAccessCfg {
+    pub keys: Vec<RemoteKeyCfg>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteKeyCfg {
+    pub id: String,
+    pub label: String,
+    /// >=32 random bytes, hex. Masked in GET /api/config like every other credential.
+    pub key: String,
+    pub created_at: i64,
+}
+
+/// A remote node this hub controls, added by pasting its access link. Directional: listing a
+/// node here grants it nothing on this machine.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteNodeCfg {
+    pub node: String,
+    pub name: String,
+    pub addr: String,
+    pub key: String,
+    pub added_at: i64,
+    #[serde(skip)]
+    pub last_seen: Option<i64>,
 }
 
 impl Config {

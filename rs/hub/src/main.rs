@@ -180,6 +180,8 @@ async fn run() -> Result<()> {
     }
     // Federation: this node's id and the peers it is paired with (root/.runtime/node.id, peers.json).
     let fed = federate::Federate::load(&root)?;
+    // Directed remote access lives in config.yaml (remotes + remoteAccess.keys), not .runtime.
+    fed.init_remote(&cfg, cfg_path.clone());
     (log)(format!("federation node {} ({})", fed.node_info().id, fed.node_info().name));
 
     // Heartbeat: every N minutes probe each site and reopen a hung tab (src/index.ts heartbeat).

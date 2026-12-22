@@ -1,7 +1,7 @@
 //! Built-in web console (src/web/server.ts): serves public/index.html and a JSON + SSE API under /api/*.
 //! Auth: bearer token (or ?token= for SSE).
 use crate::config::Config;
-use crate::federate::{node_of, Federate};
+use crate::federate::{ct_eq, node_of, Federate};
 use crate::hub::Hub;
 use crate::session::Sessions;
 use crate::session::TaskRef;
@@ -64,16 +64,43 @@ fn console_authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> b
 /// Pure core of console_authorized: only the console token itself passes — a peer token,
 /// however valid for the session surface, never does.
 fn console_token_ok(token: &str, bearer: &str, query: &str) -> bool {
-    if !token.is_empty() && bearer == token { return true; }
-    query.split('&').any(|kv| kv.split_once('=').is_some_and(|(k, v)| k == "token" && v == token))
+    if token.is_empty() { return false; }
+    ct_eq(bearer, token) || query_token(query).is_some_and(|v| ct_eq(&v, token))
+}
+
+fn query_token(query: &str) -> Option<String> {
+    query.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == "token").map(|(_, v)| urldecode(v)))
+}
+
+/// Routes a directed remote key (or legacy pair token) must never reach: reconfiguring this hub,
+/// restarting/updating it directly, and managing who may control it. Everything else on the
+/// session surface (tasks/session/ask/attachment/status/events/fed status+events+restricted
+/// update) is the grant. This is the auth matrix in one place; handlers also check console
+/// themselves where they live (fed_handle), so a route added here fails closed.
+fn console_only_route(method: &Method, path: &str) -> bool {
+    matches!((method.as_str(), path),
+        ("GET", "/api/config") | ("PUT", "/api/config")
+        | ("POST", "/api/restart") | ("POST", "/api/update")
+        | ("GET", "/api/fed/peers")
+        | ("POST", "/api/fed/pair") | ("POST", "/api/fed/join")
+        | ("POST", "/api/fed/unpair"))
+        || path.starts_with("/api/fed/access-keys") || path.starts_with("/api/fed/remotes")
 }
 
 fn authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> bool {
     if console_authorized(deps, req, query) { return true; }
-    // A paired peer's token works for the session/federation surface: pairing is the user's
-    // explicit grant for driving sites, not for reconfiguring or restarting this hub.
+    // A directed remote key (or legacy pair token) works for the session/federation surface:
+    // the grant is driving sites, not reconfiguring or restarting this hub (console_only_route
+    // is enforced by the handlers). Bearer header, or ?token= for EventSource (browser opening
+    // an access link enters as this restricted identity).
     let t = bearer_of(req);
-    !t.is_empty() && deps.fed.peers().iter().any(|p| p.token == t)
+    if deps.fed.remote_key_matches(t) || deps.fed.legacy_token_matches(t) { return true; }
+    query_token(query).is_some_and(|v| deps.fed.remote_key_matches(&v) || deps.fed.legacy_token_matches(&v))
+}
+
+/// True when the caller holds a directed remote key or a legacy pair token (not the console token).
+fn peer_authorized(deps: &WebDeps, bearer: &str) -> bool {
+    deps.fed.remote_key_matches(bearer) || deps.fed.legacy_token_matches(bearer)
 }
 
 fn json_resp(status: StatusCode, v: Value) -> Response<Full<Bytes>> {
@@ -378,6 +405,9 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         restore_masked_secrets(&mut v, &old);
         let yaml = serde_yaml::to_string(&v).unwrap_or_default();
         if let Err(e) = std::fs::write(&deps.cfg_path, yaml) { return Ok(eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())); }
+        // Keep directed-access state in sync with what was just saved (the form round-trips the
+        // masked sections; restore above put the real keys back, so this is a no-op normally).
+        if let Ok(cfg) = serde_json::from_value::<Config>(v.clone()) { deps.fed.init_remote(&cfg, deps.cfg_path.clone()); }
         return Ok(jresp(StatusCode::OK, json!({ "ok": true, "path": deps.cfg_path })));
     }
     if method == Method::POST && path == "/api/channels/reload" {
@@ -774,34 +804,54 @@ async fn mcp_call(deps: Arc<WebDeps>, id: Value, name: &str, args: &Value) -> Va
     }
 }
 
-/// Pairing handshake (all under /api/fed/). Pair-token or PIN authenticated, not the console token.
-///   GET  info                        -> { node, paired }   (anyone: lets a peer verify the address before pairing)
-///   POST pair   { addr }             -> { pin }             (console token: the user is adding a peer, we issue a PIN)
-///   POST join   { addr, pin }        -> sends our node + the PIN to the peer's fed/accept; both sides now paired
-///   POST accept { addr, pin, node }  -> a peer claims the PIN we issued in `pair`; returns our node + a fresh pair token
-///   GET  peers / POST unpair { node } (console token)
-///   GET  status                       -> this node's own site state only (pair or console token; see local_peer_status)
+/// Federation endpoints (all under /api/fed/).
+/// Directed remote access (console token manages; remote key drives):
+///   POST access-keys {label, host?}        -> issue a per-controller key + link
+///   POST access-keys/revoke {id}           -> revoke (links handed out stop working)
+///   POST access-keys/rotate {id, host?}    -> new secret, same id/label
+///   POST remotes {link}                    -> add/update a node this hub controls (verified via its fed/info)
+///   POST remotes/addr {node, addr}         -> edit a remote's address (IP changed; no re-adding)
+///   POST remotes/remove {node}             -> stop controlling it (grants it nothing here either way)
+/// Legacy PIN pairing (kept compatible):
+///   POST pair {addr} -> {pin}; POST join {addr, pin}; POST accept {addr, pin, node}; POST unpair {node}
+/// Shared:
+///   GET  info   -> { node, paired, auth }  (anyone: identity check; auth says how the caller authenticated)
+///   GET  peers  -> console only: unified peers + remotes + access keys + LAN host candidates
+///   GET  status / events -> this node's own site state / page events (console, remote key, or pair token)
+///   POST update -> console {node} forwards; remote/pair caller triggers this node's own restricted update
 async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<String, String>, req: Request<Incoming>) -> Response<Boxed> {
     fn jresp(s: StatusCode, v: Value) -> Response<Boxed> { json_resp(s, v).map(|b| b.boxed()) }
     fn eresp(s: StatusCode, m: &str) -> Response<Boxed> { err_resp(s, m).map(|b| b.boxed()) }
     let fed = deps.fed.clone();
     let me = fed.node_info();
     let bearer = req.headers().get("authorization").and_then(|v| v.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").to_string();
-    let console = bearer == deps.token;
+    let console = console_token_ok(&deps.token, &bearer, "");
+    let peer = peer_authorized(&deps, &bearer);
+    let port = deps.cfg.web.as_ref().and_then(|w| w.port).unwrap_or(3220);
 
     if *method == Method::GET && op == "info" {
-        let paired = fed.peers().iter().any(|p| p.token == bearer);
-        return jresp(StatusCode::OK, json!({ "node": me, "paired": paired, "version": crate::update::CURRENT }));
+        let auth = if console { "console" } else if fed.remote_key_matches(&bearer) { "remote" }
+            else if fed.legacy_token_matches(&bearer) { "pair" } else { "none" };
+        return jresp(StatusCode::OK, json!({ "node": me, "paired": peer, "auth": auth, "version": crate::update::CURRENT }));
     }
-    if console && *method == Method::GET && op == "peers" {
-        let peers: Vec<Value> = fed.peers().into_iter().map(|p| json!({ "node": p.node, "name": p.name, "addr": p.addr, "pairedAt": p.paired_at, "lastSeen": p.last_seen })).collect();
-        return jresp(StatusCode::OK, json!({ "node": me, "peers": peers }));
+    if *method == Method::GET && op == "peers" {
+        if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
+        let peers: Vec<Value> = fed.peers().into_iter().map(|p| json!({ "node": p.node, "name": p.name, "addr": p.addr, "pairedAt": p.paired_at, "lastSeen": p.last_seen, "source": p.source })).collect();
+        let remotes: Vec<Value> = fed.remotes().into_iter().map(|r| json!({ "node": r.node, "name": r.name, "addr": r.addr, "addedAt": r.added_at, "lastSeen": r.last_seen, "shadowedLegacy": fed.has_legacy_peer(&r.node) })).collect();
+        let hosts = crate::federate::lan_hosts();
+        let default_host = hosts.first().cloned().unwrap_or_else(|| "127.0.0.1".into());
+        let access_keys: Vec<Value> = fed.access_keys().into_iter().map(|k| json!({
+            "id": k.id, "label": k.label, "createdAt": k.created_at,
+            "link": crate::federate::remote_link(&default_host, port, &k.key, &me),
+        })).collect();
+        return jresp(StatusCode::OK, json!({ "node": me, "peers": peers, "remotes": remotes, "accessKeys": access_keys,
+            "lanHosts": hosts, "port": port }));
     }
     if *method == Method::GET && op == "status" {
         // A paired peer asks how THIS node's sites are doing (activity/auth/ping) so its dashboard can show
         // remote state truthfully. Local sites only, never our own `remote` merge: peers asking each other
         // must not recurse. The pair token is the credential, same as every other federated call.
-        if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
         return jresp(StatusCode::OK, local_peer_status(&deps).await);
     }
     if *method == Method::GET && op == "events" {
@@ -809,10 +859,103 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
         // re-read remote transcripts near-realtime instead of waiting out the poll cadence. Page events
         // only — no logs/traces/replies cross this channel, and only for our own sites (the subscriber
         // qualifies the site key with our node id; our peers' events are never re-forwarded).
-        if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
         return sse(deps, true);
     }
     let body = match read_body(req).await { Ok(b) => serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null), Err(()) => return eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large") };
+    // ---- directed remote access management (console only: a remote key must never mint/revoke
+    // keys or add remotes — that would turn one-way control into self-service privilege) ----
+    if op.starts_with("access-keys") || op.starts_with("remotes") {
+        if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
+        let host_of = |body: &Value| body["host"].as_str().map(|h| h.trim().to_string()).filter(|h| !h.is_empty())
+            .unwrap_or_else(|| crate::federate::lan_hosts().into_iter().next().unwrap_or_else(|| "127.0.0.1".into()));
+        if *method == Method::POST && op == "access-keys" {
+            let label = body["label"].as_str().unwrap_or("").trim();
+            if label.is_empty() { return eresp(StatusCode::BAD_REQUEST, "label required（填主控端机器名，如 b）"); }
+            return match fed.create_access_key(label) {
+                Ok(k) => jresp(StatusCode::OK, json!({ "id": k.id, "label": k.label, "createdAt": k.created_at,
+                    "link": crate::federate::remote_link(&host_of(&body), port, &k.key, &me) })),
+                Err(e) => eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
+        }
+        if *method == Method::POST && op == "access-keys/revoke" {
+            let Some(id) = body["id"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "id required") };
+            return match fed.revoke_access_key(id) {
+                Ok(true) => jresp(StatusCode::OK, json!({ "ok": true })),
+                Ok(false) => eresp(StatusCode::NOT_FOUND, "no such key"),
+                Err(e) => eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
+        }
+        if *method == Method::POST && op == "access-keys/rotate" {
+            let Some(id) = body["id"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "id required") };
+            return match fed.rotate_access_key(id) {
+                Ok(Some(k)) => jresp(StatusCode::OK, json!({ "id": k.id, "label": k.label, "createdAt": k.created_at,
+                    "link": crate::federate::remote_link(&host_of(&body), port, &k.key, &me) })),
+                Ok(None) => eresp(StatusCode::NOT_FOUND, "no such key"),
+                Err(e) => eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
+        }
+        if *method == Method::POST && op == "remotes" {
+            let Some(link) = body["link"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "link required") };
+            let parsed = match crate::federate::parse_remote_link(link) {
+                Ok(p) => p,
+                Err(e) => return eresp(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+            // Verify before storing: the key must authenticate as "remote" on that node, and the
+            // node id in the link (when present) must be the node that answers.
+            let info = match fed.call_unpaired(&parsed.addr, "GET", "fed/info", None, Some(&parsed.key)).await {
+                Ok((200, v)) => v,
+                Ok((code, v)) => return eresp(StatusCode::BAD_GATEWAY, &format!("对方返回 {code}：{}", v["error"].as_str().unwrap_or(""))),
+                Err(e) => return eresp(StatusCode::BAD_GATEWAY, &format!("连不上 {}：{e}", parsed.addr)),
+            };
+            if info["auth"].as_str() != Some("remote") {
+                return eresp(StatusCode::BAD_GATEWAY, "密钥未被对方接受（已吊销/轮换，或对方版本不支持远程访问链接）");
+            }
+            let node = serde_json::from_value::<crate::federate::NodeInfo>(info["node"].clone()).unwrap_or_default();
+            if node.id.is_empty() { return eresp(StatusCode::BAD_GATEWAY, "对方未返回节点 id"); }
+            if node.id == me.id { return eresp(StatusCode::BAD_REQUEST, "不能添加自己"); }
+            if let Some(want) = &parsed.node {
+                if want != &node.id { return eresp(StatusCode::BAD_GATEWAY, "链接里的节点 id 与实际应答的节点不一致"); }
+            }
+            let name = if node.name.is_empty() { parsed.name.clone().unwrap_or_else(|| node.id.clone()) } else { node.name.clone() };
+            let shadowed = fed.has_legacy_peer(&node.id);
+            let entry = crate::config::RemoteNodeCfg { node: node.id.clone(), name: name.clone(), addr: parsed.addr.clone(),
+                key: parsed.key.clone(), added_at: chrono::Local::now().timestamp_millis(), last_seen: None };
+            return match fed.upsert_remote(entry) {
+                Ok(updated) => jresp(StatusCode::OK, json!({ "ok": true, "updated": updated, "shadowedLegacy": shadowed,
+                    "remote": { "node": node.id, "name": name, "addr": parsed.addr }, "version": info["version"] })),
+                Err(e) => eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
+        }
+        if *method == Method::POST && op == "remotes/addr" {
+            let (Some(node), Some(addr)) = (body["node"].as_str(), body["addr"].as_str()) else {
+                return eresp(StatusCode::BAD_REQUEST, "node and addr required");
+            };
+            let key = fed.remotes().into_iter().find(|r| r.node == node).map(|r| r.key);
+            let Some(key) = key else { return eresp(StatusCode::NOT_FOUND, "no such remote") };
+            // Save first (the old address is presumably dead — that is why it is being edited),
+            // then report whether the new address answers with the stored key.
+            return match fed.update_remote_addr(node, addr) {
+                Ok(true) => {
+                    let norm = crate::federate::normalize_addr(addr).unwrap_or_else(|_| addr.to_string());
+                    let verified = matches!(fed.call_unpaired(&norm, "GET", "fed/info", None, Some(&key)).await,
+                        Ok((200, v)) if v["auth"].as_str() == Some("remote") && v["node"]["id"].as_str() == Some(node));
+                    jresp(StatusCode::OK, json!({ "ok": true, "addr": norm, "verified": verified }))
+                }
+                Ok(false) => eresp(StatusCode::NOT_FOUND, "no such remote"),
+                Err(e) => eresp(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+        }
+        if *method == Method::POST && op == "remotes/remove" {
+            let Some(node) = body["node"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "node required") };
+            return match fed.remove_remote(node) {
+                Ok(true) => jresp(StatusCode::OK, json!({ "ok": true })),
+                Ok(false) => eresp(StatusCode::NOT_FOUND, "no such remote"),
+                Err(e) => eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
+        }
+        return eresp(StatusCode::NOT_FOUND, "unknown remote op");
+    }
     if *method == Method::POST && op == "update" {
         // Two callers: the console with {node} forwards to that peer; a paired peer (no node) asks
         // THIS node to check + install its own latest release. Restricted form (review, security):
@@ -828,7 +971,7 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
                 };
             }
         }
-        if !console && !fed.peers().iter().any(|p| p.token == bearer) { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
         let _ = deps.updater.check().await;
         return match deps.updater.install().await {
             Ok(v) => jresp(StatusCode::OK, json!({ "ok": true, "installing": v, "from": crate::update::CURRENT })),
@@ -871,7 +1014,7 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
     }
     if *method == Method::POST && op == "forget" {
         // The peer that holds a pair token with us asks us to drop it. Only a real peer can know the token.
-        let from = fed.peers().iter().find(|p| p.token == bearer).map(|p| p.node.clone());
+        let from = fed.legacy_node_for_token(&bearer);
         let Some(from) = from else { return eresp(StatusCode::UNAUTHORIZED, "not a peer") };
         let _ = body["node"].as_str();
         let _ = fed.unpair(&from);
@@ -914,7 +1057,9 @@ fn urldecode(s: &str) -> String {
 /// encryptKey/apiKey family and future additions of the same shape.
 fn is_secret_key(k: &str) -> bool {
     const KEYS: &[&str] = &["appSecret", "clientSecret", "relayToken", "token", "releaseToken",
-        "encryptKey", "encryptionKey", "apiKey", "api_key", "secret", "password", "privateKey"];
+        "encryptKey", "encryptionKey", "apiKey", "api_key", "secret", "password", "privateKey",
+        // Directed-access credentials: remoteAccess.keys[].key and remotes[].key.
+        "key"];
     if KEYS.contains(&k) { return true; }
     let l = k.to_ascii_lowercase();
     l.contains("secret") || l.contains("password") || l.ends_with("token") || l.ends_with("apikey")
@@ -941,6 +1086,18 @@ fn is_masked(s: &str) -> bool {
 /// PUT /api/config: wherever the incoming config carries a masked secret, restore the existing
 /// file's value (or drop the key when the file has none — persisting the mask itself is the bug).
 fn restore_masked_secrets(new: &mut Value, old: &Value) {
+    // No original (new array entry / missing section): a masked value must be dropped, never persisted.
+    if old.is_null() {
+        match new {
+            Value::Object(nm) => {
+                nm.retain(|k, x| !(is_secret_key(k) && x.as_str().is_some_and(is_masked)));
+                for x in nm.values_mut() { restore_masked_secrets(x, &Value::Null); }
+            }
+            Value::Array(na) => for x in na.iter_mut() { restore_masked_secrets(x, &Value::Null); },
+            _ => {}
+        }
+        return;
+    }
     match (new, old) {
         (Value::Object(nm), Value::Object(om)) => {
             let masked: Vec<String> = nm.iter()
@@ -957,7 +1114,14 @@ fn restore_masked_secrets(new: &mut Value, old: &Value) {
             }
         }
         (Value::Array(na), Value::Array(oa)) => {
-            for (x, o) in na.iter_mut().zip(oa.iter()) { restore_masked_secrets(x, o); }
+            // Match entries by identity (access-key id / remote node) when present, so a reordered
+            // list cannot restore one controller's key into another's slot; else by index.
+            for (i, x) in na.iter_mut().enumerate() {
+                let ident = |v: &Value| v.get("id").or_else(|| v.get("node")).and_then(|v| v.as_str()).map(String::from);
+                let matched = ident(x).and_then(|id| oa.iter().find(|o| ident(o).as_deref() == Some(id.as_str())));
+                if let Some(o) = matched.or_else(|| oa.get(i)) { restore_masked_secrets(x, o); }
+                else { restore_masked_secrets(x, &Value::Null); }
+            }
         }
         _ => {}
     }
@@ -1369,6 +1533,64 @@ mod remote_status_tests {
         for k in ["port", "host", "releaseRepo", "exePath", "driver"] {
             assert!(!is_secret_key(k), "{k}");
         }
+    }
+
+    #[test]
+    fn remote_key_auth_matrix() {
+        // Denied for a directed remote key (and legacy pair token): hub administration.
+        for (m, path) in [(Method::GET, "/api/config"), (Method::PUT, "/api/config"),
+                          (Method::POST, "/api/restart"), (Method::POST, "/api/update"),
+                          (Method::GET, "/api/fed/peers"), (Method::POST, "/api/fed/pair"),
+                          (Method::POST, "/api/fed/join"), (Method::POST, "/api/fed/unpair"),
+                          (Method::POST, "/api/fed/access-keys"), (Method::POST, "/api/fed/access-keys/revoke"),
+                          (Method::POST, "/api/fed/access-keys/rotate"), (Method::POST, "/api/fed/remotes"),
+                          (Method::POST, "/api/fed/remotes/addr"), (Method::POST, "/api/fed/remotes/remove")] {
+            assert!(console_only_route(&m, path), "{m} {path} must be console-only");
+        }
+        // The grant: session surface + federation status/events/restricted update.
+        for (m, path) in [(Method::GET, "/api/tasks"), (Method::POST, "/api/session/open"),
+                          (Method::POST, "/api/session/send"), (Method::POST, "/api/session/stop"),
+                          (Method::POST, "/api/session/decide"), (Method::POST, "/api/ask"),
+                          (Method::GET, "/api/attachment"), (Method::GET, "/api/status"),
+                          (Method::GET, "/api/events"), (Method::GET, "/api/fed/info"),
+                          (Method::GET, "/api/fed/status"), (Method::GET, "/api/fed/events"),
+                          (Method::POST, "/api/fed/update")] {
+            assert!(!console_only_route(&m, path), "{m} {path} is the remote grant");
+        }
+        // Empty credentials never authenticate, in header or query.
+        assert!(!console_token_ok("tok", "", "token="));
+        assert!(!console_token_ok("", "", "token="));
+        assert_eq!(query_token("token=abc&x=1").as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn masked_remote_keys_in_arrays_round_trip_by_identity() {
+        let old = json!({
+            "remoteAccess": {"keys": [
+                {"id": "k1", "label": "b", "key": "aaaa1111bbbb2222", "createdAt": 1},
+                {"id": "k2", "label": "a", "key": "cccc3333dddd4444", "createdAt": 2}]},
+            "remotes": [{"node": "n1", "name": "c", "addr": "192.168.1.5:3220", "key": "eeee5555ffff6666", "addedAt": 3}],
+        });
+        let mut shown = old.clone();
+        mask_secrets(&mut shown);
+        for path in ["/remoteAccess/keys/0/key", "/remoteAccess/keys/1/key", "/remotes/0/key"] {
+            let v = shown.pointer(path).and_then(|x| x.as_str()).unwrap();
+            assert!(is_masked(v), "{path} masked: {v}");
+        }
+        // Reordered keys array + an unrelated edit: identity matching restores each key to its own slot.
+        let mut incoming = shown.clone();
+        incoming["remoteAccess"]["keys"].as_array_mut().unwrap().reverse();
+        incoming["remotes"][0]["addr"] = json!("192.168.1.9:3220");
+        restore_masked_secrets(&mut incoming, &old);
+        assert_eq!(incoming["remoteAccess"]["keys"][0]["key"], json!("cccc3333dddd4444"));
+        assert_eq!(incoming["remoteAccess"]["keys"][1]["key"], json!("aaaa1111bbbb2222"));
+        assert_eq!(incoming["remotes"][0]["key"], json!("eeee5555ffff6666"));
+        assert_eq!(incoming["remotes"][0]["addr"], json!("192.168.1.9:3220"));
+        // A masked key with no original (section absent in file) is dropped, never persisted.
+        let mut incoming2 = json!({"remoteAccess": {"keys": [{"id": "kx", "label": "x", "key": "********9999"}]}});
+        restore_masked_secrets(&mut incoming2, &json!({}));
+        assert!(incoming2["remoteAccess"]["keys"][0].get("key").is_none());
+        assert!(is_secret_key("key"));
     }
 
     #[test]

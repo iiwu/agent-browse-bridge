@@ -21,7 +21,7 @@
 | 附件上传（控制台 multipart）/ 附件下载 / 停止生成（`/api/session/stop`） | 🟡 | |
 | HTTP API：`/api/ask`、`/api/tasks`、`/api/session/*`、`/api/status`、`/api/config`、`/api/health[/browser]`、SSE | ✅ | `/api/simulate` 未移植，回 501 |
 | 多浏览器（Edge / Helium / Chrome 等 Chromium，`站点@浏览器`） | ✅ | 每浏览器每站点一个标签页，重复标签自动清理 |
-| 多机 federation（PIN 配对、远程站点读写） | ✅ | 见下文「多台机器」 |
+| 多机有向远程访问（访问链接、旧 PIN 配对兼容、远程站点读写） | ✅ | 见下文「多台机器」；v0.3.59，待实机验证 |
 | 页面心跳 `heartbeatSeconds`、等待回复防睡眠 `preventSleep`、relay 保活 `heartbeatMinutes` | 🟡 | |
 | CI（`.github/workflows/ci.yml`：JS 语法检查 + `cargo check` / `cargo test`） | 🟡 | 待首次在 GitHub 上运行验证；打包/发版仍是 release.yml |
 | **MCP**（`POST /mcp`） | ✅ | Streamable HTTP、无状态；工具 ask/list_tasks/read_transcript/send/status/create_task/decide，接入见 SKILL.md §0 |
@@ -246,26 +246,38 @@ test/console_smoke.py   Playwright 冒烟（AGENT_BRIDGE_URL / AGENT_BRIDGE_WEB_
 ```
 消息 id 用与 Node 版相同的 FNV-1a + base36 和同样的时间解析，所以两个 hub 的转录 id 逐一相同，控制台缓存通用。
 
-## 多台机器：节点配对（federation）
+## 多台机器：有向远程访问（federation）
 
-每台跑 hub 的机器是一个**对等节点**，配对后两边的站点互相可见、可以互发。没有主从，没有中心。
+v0.3.59 起默认模型是**有向**的：被控端发密钥，主控端粘贴链接。没有 PIN 仪式，也不要求反向信任——
+典型三台机器 a/b/c：b 控 c、a 控 b 与 c，c 不控任何人。
 
 ```
-A（你的面板）──── pair token ────▶ B（另一台，可以有多个浏览器）
-   │ 配对后 A 看到 B 的站点 muse@helium@<B的id>      │ B 也看到 A 的
-   └─ 发消息 → B 的 hub → B 的 relay → B 的浏览器 ◀──┘ 锁和完成判定留在 B
+c（被控）──生成访问链接（标签 b）──▶ b 粘贴添加 ──▶ b 看到 c 的站点 muse@<浏览器>@<c的id>
+c（被控）──生成访问链接（标签 a）──▶ a 粘贴添加 ──▶ a 也能控 c；b 同理给 a 一条
 ```
 
-**配对流程**（都在网页控制台「节点」页）：
-1. A 输入 B 的 `ip:port` → 「生成 PIN」，A 显示 6 位 PIN（5 分钟内有效，一次性，输错 3 次作废）
-2. 到 B 的「节点」页「接受配对」：输入 A 的 `ip:port` + 那个 PIN（`password` 控件，旁人看不见；输满 6 位自动提交）
-3. 两边都变成「已配对」，任务列表按节点分组、带「远程」角标
+**流程**（控制台「远程节点」页）：
+1. 被控端「本机远程访问」填主控端标签（如 `b`）→ 生成链接（host 可改，默认探测局域网 IP）→ 复制。
+   前提：被控端 `web.host: 0.0.0.0`（或局域网/Tailscale 地址）且防火墙放行 TCP 3220。
+2. 主控端「远程节点（我控制的）」粘贴链接 → hub 用密钥调对方 `fed/info` 验证身份后存入
+   config.yaml `remotes`，立即出现在节点 tab。重复添加同一节点是更新（地址/密钥刷新），不产生重复条目；
+   对方换 IP 时在列表里「改地址」，不用重新添加。
+3. 每台主控端一把独立密钥（32 字节系统随机），存被控端 config.yaml `remoteAccess.keys`。
+   吊销/轮换后旧链接立即失效，且不影响其他主控端。链接也可直接用浏览器打开：受限身份进入控制台
+   （能看/发会话，无设置入口）。
+4. 关系存 config.yaml 而非 `.runtime`：重装保留 config 即保留关系，不再因换安装目录丢配对。
 
-**断开**：任一边点「断开」，**两边同时**忘记对方（发起方用 pair token 通知对方）。PIN 不存、不记日志；配对后靠随机 pair token（`.runtime/peers.json`，已 gitignore）。
+**权限边界**：远程密钥只能驱动会话（读/发/停止/审批/附件/状态/事件/受限触发自更新），
+**不能**读改 config、重启、直达 update、生成/吊销密钥、添加远程节点——这些是控制台 token 专属。
+局域网 HTTP 下密钥明文传输（旧 PIN 方案的 pair token 同样如此）；跨网络走 Tailscale。
 
-**边界**：配对后对方能**读写你浏览器里的 muse / hark 会话**（这就是目的），但**不能**改你的 config、不能升级你的 exe、看不到你的控制台 token。只在局域网（hub 已监听 `0.0.0.0`），跨网络自己走 Tailscale。对方离线：站点灰掉显示「离线」，不阻塞本地。
+**旧 PIN 配对兼容**：对称双向配对（`.runtime/peers.json`）继续可用，UI 折叠在「旧配对」区；
+同一节点同时有访问链接与旧配对时链接优先（旧条目保留，移除远程节点后恢复）。
 
-协议：`GET /api/fed/info`、`POST /api/fed/{pair,join,accept,unpair,forget}`、`GET /api/fed/peers`（`rs/hub/src/federate.rs`）。站点键 `:site[@browser]@node`，无浏览器的站点写成 `site@@node` 保证两个 `@`。
+协议：`GET /api/fed/info`、`GET /api/fed/peers`（控制台：统一节点+remotes+密钥+局域网地址候选）、
+`POST /api/fed/{access-keys,access-keys/revoke,access-keys/rotate,remotes,remotes/addr,remotes/remove}`（控制台）、
+旧 `POST /api/fed/{pair,join,accept,unpair,forget}`、`GET /api/fed/{status,events}`、`POST /api/fed/update`（受限）。
+站点键 `site[@browser]@node`，无浏览器写 `site@@node` 保证两个 `@`。
 
 ## 已知限制 / 待做
 - **IM 通道未移植**（飞书 / 钉钉 / Runner / stdin REPL，见上）；主动通知轮询、孤儿标签页提醒、Firefox 也未移植。完整清单见文首功能状态表
