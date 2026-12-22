@@ -1110,7 +1110,8 @@ fn restore_masked_secrets(new: &mut Value, old: &Value) {
                 }
             }
             for (k, x) in nm.iter_mut() {
-                if let Some(o) = om.get(k) { restore_masked_secrets(x, o); }
+                // Sections absent from the old file recurse against Null so masked values drop.
+                restore_masked_secrets(x, om.get(k).unwrap_or(&Value::Null));
             }
         }
         (Value::Array(na), Value::Array(oa)) => {
