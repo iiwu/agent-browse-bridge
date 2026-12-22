@@ -61,13 +61,11 @@
   }
   .col { display:flex; flex-direction:column; background:var(--panel); min-height:0; min-width:0; overflow:hidden; }
   .debug > .col, .debug > * { min-width:0; }
-  .col .hd { min-width:0; }
-  .col .hd > * { min-width:0; overflow-wrap:anywhere; }
   .col .body { overflow-x:hidden; overflow-wrap:anywhere; }
   .txcol, .row, .atts, .bubble, .typing { min-width:0; max-width:100%; }
   .bubble { overflow-wrap:anywhere; }
   .row .att { min-width:0; }
-  .col .hd, .listhead { flex:none; height:48px; padding:0 16px; display:flex; gap:9px; align-items:center; }
+  .listhead { flex:none; height:48px; padding:0 16px; display:flex; gap:9px; align-items:center; }
   .listhead.nodes { padding:0 8px 0 10px; gap:4px; }
   .ntab { height:30px; padding:0 10px 0 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--mut); font:inherit; font-size:12.5px; font-weight:500; display:flex; align-items:center; gap:6px; cursor:pointer; white-space:nowrap; }
   .ntab:hover { background:color-mix(in srgb,var(--panel2) 70%,transparent); color:inherit; }
@@ -80,14 +78,12 @@
   .ntab.off .nico { opacity:.5; }
   .ntab.off::after { content:'离线'; font-size:10px; color:var(--err); }
   .headnodes .addnode { width:30px; height:30px; padding:0; justify-content:center; }
-  .col .hd { border-bottom:1px solid var(--line); }
   .debug button.icon[aria-pressed="true"] { color:var(--acc); background:color-mix(in srgb,var(--acc) 12%,var(--panel)); }
-  .tx.home #agentBar { display:none; }
   #taskTitle { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #taskTitle { font-weight:600; font-size:14px; }
   .col .body { flex:1; min-height:0; overflow:auto; }
   /* Agent status bar: one quiet line under the title bar (muse-style: dot + text, meta right-aligned). */
-  .agentbar { flex:none; display:flex; align-items:center; gap:8px; padding:6px 16px; border-bottom:1px solid var(--line); font-size:12.5px; color:var(--mut); min-height:30px; box-sizing:border-box; }
+  .agentbar { font-size:12.5px; color:var(--mut); box-sizing:border-box; }
   .agentbar .adot, .sitegroup .title .adot, .chattabs .adot { flex:0 0 auto; width:8px; height:8px; border-radius:50%; background:var(--mut); }
   .agentbar .adot.idle, .sitegroup .title .adot.idle, .chattabs .adot.idle { background:var(--ok); }
   .agentbar .adot.busy, .sitegroup .title .adot.busy, .chattabs .adot.busy { background:var(--acc); animation:ab-pulse 1.2s ease-in-out infinite; }
@@ -325,7 +321,6 @@
     .row .att { max-width:100%; }
     header { padding:0 10px; gap:10px; height:46px; }
     header h1 { font-size:14px; gap:6px; }
-    #goHome { display:none; }
         header .tools { margin-left:0; gap:0; }
     .debug { grid-template-columns:minmax(0,1fr); }
     .col.list { border-right:0; }
@@ -338,7 +333,8 @@
     body { height:var(--vvh, 100%); }
     #toggleList { display:none; }
     .debug #backToList { display:grid; flex:none; }
-    .col .hd { padding:6px 10px; gap:6px; }
+    .mhead { display:flex; align-items:center; gap:6px; padding:6px 10px; flex:none; }
+    .tx.home .mhead { display:none; }
     .txcol { padding:4px 10px 10px; }
     .col .ft { padding:0 10px 10px; }
     .bubble { max-width:88%; }
@@ -361,7 +357,7 @@
   :root { color-scheme:light dark; }
   [data-theme=light] { color-scheme:light; }
   [data-theme=dark] { color-scheme:dark; }
-  .tx.home :is(#conv,.ft,#pending,#goHome) { display:none !important; }
+  .tx.home :is(#conv,.ft,#pending) { display:none !important; }
   .tx:not(.home) .overview { display:none; }
   .overview { flex:1; display:flex; flex-direction:column; overflow:auto; padding:24px 32px; }
   .launch { margin:auto; width:min(650px,100%); padding-bottom:6vh; }
@@ -403,9 +399,10 @@
   #toBottom { position:absolute; right:18px; bottom:96px; z-index:20; display:none; align-items:center; gap:6px; border:1px solid var(--line); background:var(--panel); color:var(--fg); font:inherit; font-size:12px; padding:6px 12px; border-radius:999px; box-shadow:var(--sh); cursor:pointer; }
   #toBottom.show { display:inline-flex; }
   #toBottom .nb { color:var(--acc); font-weight:600; }
-  .agentbar #stopBtn { flex:none; border:1px solid var(--line); background:var(--panel2); color:var(--fg); font:inherit; font-size:11.5px; padding:2px 10px; border-radius:999px; cursor:pointer; }
-  .agentbar #stopBtn:hover:not(:disabled) { border-color:var(--err); color:var(--err); }
-  .agentbar #stopBtn:disabled { opacity:.55; cursor:wait; }
+  .composer .cbtn.stop { color:var(--fg); }
+  .composer .cbtn.stop:hover:not(:disabled) { color:var(--err); }
+  .composer .cbtn.stop:disabled { opacity:.55; cursor:wait; }
+  .composer .cbtn.stop .spin { width:14px; height:14px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ab-spin .8s linear infinite; }
   .composer.sending { border-color:var(--acc); }
   .composer .cbtn.send:disabled { opacity:.75; cursor:wait; }
   .composer .cbtn.send .spin { width:15px; height:15px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ab-spin .8s linear infinite; }
@@ -469,10 +466,12 @@
   #ver .ring { width:10px; height:10px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ab-spin .8s linear infinite; display:none; }
   #ver.busy .ring { display:inline-block; }
   #ver.up { color:var(--acc); font-weight:600; }
-  /* conversation: title + agent state on one line, no separate bar */
-  .col .hd { border-bottom:0; height:46px; }
+  /* No conversation title bar on desktop (active tab carries the name); phones keep a slim
+     back + title row. Agent state is a quiet line above the composer, only when not idle. */
+  .mhead { display:none; }
   #taskTitle { flex:0 1 auto; min-width:0; }
-  .agentbar { flex:none; display:inline-flex; align-items:center; gap:7px; font-size:12px; color:var(--mut); min-width:0; }
+  .agentbar { flex:none; display:flex; align-items:center; gap:7px; font-size:12px; color:var(--mut); min-width:0; padding:0 6px 6px; }
+  .agentbar[hidden] { display:none; }
   .agentbar .astate { color:var(--mut); font-weight:400; }
   .agentbar .adur { font-variant-numeric:tabular-nums; }
   .col.list { background:var(--bg); border-right:0; }
@@ -580,11 +579,9 @@
       </div>
       <div class="col tx home">
         <div class="chattabs" id="chatTabs" role="tablist" aria-label="打开的会话" hidden></div>
-        <div class="hd">
+        <div class="mhead">
           <button class="icon" id="backToList" title="返回会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg></button>
-          <button class="icon" id="goHome" title="返回会话概览"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9H3zM9 20v-7h6v7"/></svg></button>
           <b id="taskTitle">会话概览</b>
-          <span class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><button id="stopBtn" type="button" hidden title="停止当前回复">■ 停止</button></span>
         </div>
         <div class="overview">
           <div class="launch">
@@ -596,9 +593,11 @@
         <button id="toBottom" type="button" title="回到底部">↓ 回到底部<span class="nb" hidden></span></button>
         <div class="pending" id="pending"></div>
         <div class="ft">
+          <div class="agentbar" id="agentBar" aria-live="polite" hidden><span class="adot offline"></span><span class="astate"></span><span class="adur"></span></div>
           <div class="composer">
             <button class="cbtn" id="attachBtn" title="添加附件（随下一条消息发送）" aria-label="Attach file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
             <textarea id="outText" rows="1" placeholder="输入消息…" aria-label="输入消息"></textarea>
+            <button class="cbtn stop" id="stopBtn" type="button" hidden title="停止当前回复" aria-label="停止当前回复"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button>
             <button class="cbtn send" id="sendBtn" title="发送（Enter；Shift+Enter 换行）" aria-label="Send" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
             <input type="file" id="fileInput" multiple hidden>
           </div>
@@ -914,25 +913,27 @@
   // How long the selected site has been in its current state (local clock, reset on change).
   let agentSince = { key: '', at: Date.now() };
   const fmtDur = (ms) => { const s = Math.floor(ms / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's' : Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'; };
-  // Stop button (agent bar): only while the selected site is busy and advertises caps.stop.
+  // Stop button (composer, beside send): only while the selected site is busy and advertises caps.stop.
+  // It coexists with send (typing the next message while busy keeps both reachable).
+  const STOP_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>';
   function paintStop(site, kind) {
     const b = $('#stopBtn'); if (!b) return;
     const show = !!site && kind === 'busy' && !!((status?.caps || {})[site] || {}).stop;
     if (b.hidden === !show) return;
-    b.hidden = !show; if (show) { b.disabled = false; b.textContent = '■ 停止'; }
+    b.hidden = !show; if (show) { b.disabled = false; b.innerHTML = STOP_ICON; b.title = '停止当前回复'; }
   }
   function renderAgentBar() {
     const bar = $('#agentBar'); if (!bar) return;
     const dot = bar.querySelector('.adot'), st = bar.querySelector('.astate'), dur = bar.querySelector('.adur');
     const relayTxt = !status ? 'relay …' : status.relay?.connected ? 'relay 已连接' : 'relay 未连接';
     if (!selected) {
-      dot.className = 'adot ' + (status?.relay?.connected ? 'idle' : 'offline');
-      setText(st, '未选择会话'); setText(dur, ''); bar.title = relayTxt; paintStop(null, '');
+      bar.hidden = true; paintStop(null, '');
       agentSince = { key: '', at: Date.now() };
       return;
     }
     const site = selected.site;
     const a = agentStateOf(site);
+    bar.hidden = a.kind === 'idle'; // quiet when idle: the tab dot already says it
     const key = site + '|' + a.kind + '|' + a.label;
     if (agentSince.key !== key) agentSince = { key, at: Date.now() };
     dot.className = 'adot ' + a.kind;
@@ -951,13 +952,13 @@
   $('#stopBtn').onclick = async () => {
     if (!selected) return;
     const b = $('#stopBtn'), t = selected;
-    b.disabled = true; b.textContent = '停止中…';
+    b.disabled = true; b.innerHTML = '<span class="spin" aria-hidden="true"></span>'; b.title = '停止中…';
     try {
       await api('POST', '/api/session/stop', { site: t.site, name: t.name, url: t.url || tx.url || '' });
       toast('已发送停止');
       awaiting.delete(chatKeyOf(t));
       loadStatus(); readTx();
-    } catch (e) { toast('停止失败：' + e.message, 'error'); b.disabled = false; b.textContent = '■ 停止'; }
+    } catch (e) { toast('停止失败：' + e.message, 'error'); b.disabled = false; b.innerHTML = STOP_ICON; b.title = '停止当前回复'; }
   };
 
   // ---- chat tabs (view tabs, browser-style) ----
@@ -1619,7 +1620,6 @@
     renderChatTabs();
     renderTasks();
   }
-  $('#goHome').onclick = showOverview;
   $('#logoBtn').onclick = showOverview;
   async function selectTask(t) {
     restoreTask = null;
