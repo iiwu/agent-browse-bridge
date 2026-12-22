@@ -247,6 +247,18 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
             Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
         });
     }
+    if method == Method::POST && path == "/api/restart" {
+        // Console "save & restart": answer first, then exit so the supervisor relaunches the hub with the
+        // new config (driver/CDP/port changes only take effect at startup). The supervisor's relaunch
+        // delay for a long-running hub is ~10 s (existing backoff, unchanged). A hub started manually
+        // with --hub (no supervisor) will NOT come back on its own. Same authority as /api/config:
+        // behind authorized() above, not exposed to federation peers.
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            std::process::exit(0);
+        });
+        return Ok(jresp(StatusCode::OK, json!({ "ok": true, "note": "supervisor 约 10 秒后重启 hub；手动 --hub 前台运行则不会自动回来" })));
+    }
     if method == Method::GET && path == "/api/tasks" {
         if q.get("cached").map(|v| v == "1").unwrap_or(false) {
             let mut lists = deps.sessions.cached_lists();

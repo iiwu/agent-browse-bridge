@@ -596,6 +596,8 @@
       <div class="form" id="cfgform"></div>
       <div style="margin-top:12px;display:flex;gap:8px;align-items:center">
         <button class="act" id="saveBtn">保存</button>
+        <button class="act" id="saveRestartBtn" title="保存配置后重启 hub，使 driver / CDP / 端口等改动生效">保存并重启 hub</button>
+        <button class="ghost" id="restartBtn" title="不保存，直接重启 hub">重启 hub</button>
         <span class="hint" id="cfgmsg"></span>
       </div>
       <details style="margin-top:10px"><summary class="hint">原始 YAML（只读）</summary><pre id="rawyaml" class="mono" style="white-space:pre-wrap"></pre></details>
@@ -1902,7 +1904,15 @@
 
 
   // ---- config ----
+  // [path, label, type, opts, meta] — meta: {def: 缺省值（渲染/checkbox 用）, ph: 占位提示,
+  // optional: 空值不写入 config（删除该键，回到程序缺省）}
   const FIELDS = [
+    ['driver', '驱动模式', 'select', ['browse', 'cdp'], { def: 'browse' }],
+    ['cdp.port', 'CDP 调试端口', 'number', null, { ph: '9222（默认）', optional: true }],
+    ['cdp.profileDir', 'CDP profile 目录', 'text', null, { ph: '默认 %LOCALAPPDATA%\\agent-bridge\\edge-cdp-profile', optional: true }],
+    ['cdp.exePath', 'CDP 浏览器 exe', 'text', null, { ph: '空 = 自动找 Edge', optional: true }],
+    ['cdp.autoLaunch', 'CDP 自动拉起浏览器', 'checkbox', null, { def: true }],
+    ['cdp.startMinimized', 'CDP 窗口最小化启动', 'checkbox', null, { def: false }],
     ['tracker.pollMs', '轮询间隔 ms', 'number'],
     ['tracker.quietPolls', '完成判定静默次数', 'number'],
     ['tracker.timeoutMs', '最长等待 ms', 'number'],
@@ -1913,23 +1923,94 @@
   const set = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); let t = o; for (const k of ks) { if (t[k] == null || typeof t[k] !== 'object') t[k] = {}; t = t[k]; } t[last] = v; };
   function renderForm() {
     const f = $('#cfgform'); f.innerHTML = '';
-    for (const [path, label, type, opts] of FIELDS) {
+    for (const [path, label, type, opts, meta] of FIELDS) {
       const v = get(cfg, path);
       const l = document.createElement('label'); l.textContent = label; l.htmlFor = 'f_' + path;
-      if (type === 'select') { const s = document.createElement('select'); s.id = 'f_' + path; for (const o of (typeof opts === 'function' ? opts() : opts)) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === v) op.selected = true; s.appendChild(op); } f.append(l, s); continue; }
+      if (type === 'select') { const s = document.createElement('select'); s.id = 'f_' + path; for (const o of (typeof opts === 'function' ? opts() : opts)) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === (v ?? (meta && meta.def))) op.selected = true; s.appendChild(op); } f.append(l, s); continue; }
       const i = document.createElement('input'); i.id = 'f_' + path;
-      if (type === 'checkbox') { i.type = 'checkbox'; i.checked = !!v; f.append(l, i); continue; }
+      if (type === 'checkbox') { i.type = 'checkbox'; i.checked = v === undefined ? !!(meta && meta.def) : !!v; f.append(l, i); continue; }
       i.type = type === 'number' ? 'number' : 'text'; i.autocomplete = 'off';
+      if (meta && meta.ph) i.placeholder = meta.ph;
       i.value = type === 'password' ? (v ? '********' + String(v).slice(-4) : '') : (Array.isArray(v) ? v.join(', ') : (v ?? ''));
       f.append(l, i);
     }
-    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = '保存会写回 config.yaml 并保留未修改的其它字段。';
+    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = '保存会写回 config.yaml 并保留未修改的其它字段。driver / CDP / 控制台端口改动需重启 hub 生效（用「保存并重启 hub」）；CDP 字段留空 = 用默认值。';
     f.appendChild(note);
   }
-  function collect() { const next = JSON.parse(JSON.stringify(cfg)); for (const [path, , type] of FIELDS) { const el = document.getElementById('f_' + path); if (!el) continue; let v; if (type === 'checkbox') v = el.checked; else if (type === 'number') v = Number(el.value); else if (path.endsWith('.allow')) v = el.value.split(/[,，]\s*/).filter(Boolean); else v = el.value; set(next, path, v); } return next; }
+  const del = (o, p) => { const ks = p.split('.'); const last = ks.pop(); let t = o; for (const k of ks) { if (t == null || typeof t !== 'object') return; t = t[k]; } if (t && typeof t === 'object') delete t[last]; };
+  function collect() {
+    const next = JSON.parse(JSON.stringify(cfg ?? {}));
+    for (const [path, , type, , meta] of FIELDS) {
+      const el = document.getElementById('f_' + path); if (!el) continue;
+      if (meta && meta.optional && String(el.value).trim() === '') { del(next, path); continue; }
+      if (type === 'checkbox') {
+        // 与缺省相同且原本没写过就不写，保持 config 干净；改过或原本有值则写明。
+        if (meta && el.checked === !!meta.def && get(cfg, path) === undefined) { del(next, path); continue; }
+        set(next, path, el.checked); continue;
+      }
+      let v;
+      if (type === 'number') v = Number(el.value);
+      else if (path.endsWith('.allow')) v = el.value.split(/[,，]\s*/).filter(Boolean);
+      else v = el.value.trim();
+      set(next, path, v);
+    }
+    if (next.cdp && typeof next.cdp === 'object' && !Object.keys(next.cdp).length) delete next.cdp;
+    return next;
+  }
   async function loadConfig() { try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
-  async function save() { try { const next = collect(); const r = await api('PUT', '/api/config', next); cfg = r.config; renderForm(); $('#rawyaml').textContent = JSON.stringify(r.config, null, 2); $('#cfgmsg').textContent = '已保存到 ' + r.path; loadStatus(); } catch (e) { $('#cfgmsg').textContent = '保存失败：' + e.message; } }
+  async function save() {
+    try {
+      const next = collect();
+      const r = await api('PUT', '/api/config', next);
+      // PUT 只回 {ok, path}；重新读一份（带 mask 的）config 刷新表单，避免拿 undefined 渲染。
+      try { const g = await api('GET', '/api/config'); cfg = g.config; $('#rawyaml').textContent = JSON.stringify(g.config, null, 2); }
+      catch (_) { cfg = next; $('#rawyaml').textContent = JSON.stringify(next, null, 2); }
+      renderForm();
+      $('#cfgmsg').textContent = '已保存到 ' + r.path;
+      loadStatus();
+      return true;
+    } catch (e) { $('#cfgmsg').textContent = '保存失败：' + e.message; return false; }
+  }
+  // 重启：POST /api/restart 后 hub 退出，supervisor 约 10s 后拉起。先等它真的下去，再轮询
+  // /api/health（公开接口）直到恢复；改了 web.port 时去新端口探，恢复后跳过去（带上 token fragment）。
+  async function restartHub() {
+    const btns = [$('#saveBtn'), $('#saveRestartBtn'), $('#restartBtn')];
+    btns.forEach(b => { if (b) b.disabled = true; });
+    const newPort = Number(get(cfg, 'web.port')) || null;
+    const portChanged = newPort && String(newPort) !== location.port;
+    try {
+      const r = await api('POST', '/api/restart');
+      $('#cfgmsg').textContent = 'hub 重启中…' + (portChanged ? '（新端口 ' + newPort + '）' : '') + (r && r.note ? ' ' + r.note : '');
+    } catch (e) {
+      // HTTP 错误（401 等）说明重启没被接受，直接报错；网络层失败可能是响应在 hub 退出时被截断，继续等恢复。
+      if (/^HTTP \d/.test(e.message) || e.message === 'unauthorized') {
+        btns.forEach(b => { if (b) b.disabled = false; });
+        $('#cfgmsg').textContent = '重启失败：' + e.message;
+        return;
+      }
+      $('#cfgmsg').textContent = 'hub 重启中…（' + e.message + '）';
+    }
+    const healthUrl = portChanged ? location.protocol + '//' + location.hostname + ':' + newPort + '/api/health' : '/api/health';
+    const deadline = Date.now() + 90_000;
+    await new Promise(res => setTimeout(res, 2500)); // 先等旧 hub 退出，避免探到还没下去的它
+    let up = false;
+    while (Date.now() < deadline) {
+      try { await fetch(healthUrl, { cache: 'no-store', mode: 'no-cors' }); up = true; break; }
+      catch (_) { await new Promise(res => setTimeout(res, 2000)); }
+    }
+    btns.forEach(b => { if (b) b.disabled = false; });
+    if (!up) { $('#cfgmsg').textContent = 'hub 90 秒内未恢复：若 hub 是手动 --hub 前台跑的（无 supervisor），需手动重新启动；否则看安装目录 logs。'; return; }
+    if (portChanged) {
+      $('#cfgmsg').textContent = 'hub 已在新端口 ' + newPort + ' 恢复，正在跳转…';
+      location.href = location.protocol + '//' + location.hostname + ':' + newPort + '/' + location.hash;
+      return;
+    }
+    $('#cfgmsg').textContent = 'hub 已重启。';
+    loadConfig(); loadStatus();
+  }
   $('#saveBtn').onclick = () => save();
+  $('#saveRestartBtn').onclick = async () => { if (!confirm('保存配置并重启 hub？进行中的回复会中断，约 10 秒后恢复。')) return; if (await save()) restartHub(); };
+  $('#restartBtn').onclick = () => { if (confirm('重启 hub？未保存的配置改动不会生效，进行中的回复会中断，约 10 秒后恢复。')) restartHub(); };
   loadConfig();
 })();
 </script>
