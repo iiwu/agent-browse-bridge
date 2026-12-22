@@ -8,16 +8,20 @@
   :root {
     --bw:clamp(560px,55vw,880px); /* chat content max width: adaptive to viewport, no user setting */
     --sidew:280px; /* sidebar width; drag the divider, persisted */
-    --bg:#171717; --panel:#1e1e1e; --panel2:#262626; --line:#333333; --fg:#ececec; --mut:#a3a3a3;
-    --acc:#6ea8fe; --accfg:#0b1220; --ok:#3ecf8e; --warn:#f5b454; --err:#ff6b6b; --input:#1e1e1e; --me:#3a3a3a; --mefg:#ececec; --them:transparent; --logbg:#0b0d11; --sel:#2a2a2a; --colbg:#181819; --comp-bg:rgba(37,48,60,.76); --comp-sh:0 2px 8px rgba(0,0,0,.35), 0 2px 16px rgba(0,0,0,.25); --comp-hover:rgba(255,255,255,.08); --send:#ececec; --sendfg:#171717; --cap:#8f97a7; --sh:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.22); --hover:rgba(255,255,255,.06);
+    /* Bubble geometry/typography aligned to muse.ai: uniform large radius, roomy padding,
+       15.5px/1.6 system sans. Cards share --bub-r so the page has one corner language. */
+    --bub-r:22px; --bub-pad:11px 17px; --bub-fs:15.5px; --bub-lh:1.6;
+    --bub-font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    --bg:#161615; --panel:#1c1c1b; --panel2:#262624; --line:#32312f; --fg:#ecebe6; --mut:#a8a69e;
+    --acc:#6ea8fe; --accfg:#0b1220; --ok:#3ecf8e; --warn:#f5b454; --err:#ff6b6b; --input:#1e1e1e; --me:#2e2e2c; --mefg:#f0efe9; --them-bg:#212120; --them-line:#353431; --logbg:#0b0d11; --sel:#2a2a2a; --colbg:#181819; --comp-bg:rgba(37,48,60,.76); --comp-sh:0 2px 8px rgba(0,0,0,.35), 0 2px 16px rgba(0,0,0,.25); --comp-hover:rgba(255,255,255,.08); --send:#ececec; --sendfg:#171717; --cap:#8f97a7; --sh:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.22); --hover:rgba(255,255,255,.06);
   }
   [data-theme="light"] {
-    --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#666666;
-    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#e2e2dc; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+    --bg:#f7f6f2; --panel:#fbfaf7; --panel2:#f0efe9; --line:#e6e4dc; --fg:#26251f; --mut:#6b6960;
+    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#eeece5; --mefg:#26251f; --them-bg:#ffffff; --them-line:#e7e5dd; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
   }
   @media (prefers-color-scheme: light) { :root:not([data-theme]) {
-    --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#666666;
-    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#e2e2dc; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+    --bg:#f7f6f2; --panel:#fbfaf7; --panel2:#f0efe9; --line:#e6e4dc; --fg:#26251f; --mut:#6b6960;
+    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#eeece5; --mefg:#26251f; --them-bg:#ffffff; --them-line:#e7e5dd; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
   } }
   * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
   ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:var(--line); border-radius:8px; } ::-webkit-scrollbar-track { background:transparent; }
@@ -222,8 +226,8 @@
   .banner.error { color:var(--err); border-color:var(--err); }
   .banner.slim { border:0; background:transparent; padding:2px 4px; font-size:12px; }
   .banner.warn { color:var(--warn); border-color:var(--warn); }
-  .approval { width:min(var(--bw),100%); padding:14px 16px; border:1px solid var(--line); border-radius:16px; background:var(--panel); margin:2px 0; box-shadow:var(--sh); }
-  .approval .q { font-size:14px; line-height:1.5; white-space:pre-wrap; }
+  .approval { width:min(var(--bw),100%); padding:14px 18px; border:1px solid var(--them-line); border-radius:var(--bub-r); background:var(--them-bg); margin:2px 0; box-shadow:var(--sh); }
+  .approval .q { font:400 var(--bub-fs)/var(--bub-lh) var(--bub-font); white-space:pre-wrap; }
   .approval .opts { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
   .approval .opts button.deny { color:var(--err); }
   .approval.choice { border-style:solid; border-color:var(--line); } /* muse choice and hark approval share one card */
@@ -234,18 +238,18 @@
   .approval .opts button.picked { opacity:1; font-weight:600; border-color:currentColor; }
   .approval .sel { margin-top:6px; font-size:12px; color:var(--mut); }
   /* Document card (kind === 'card', e.g. hark summary): title row + collapsible document body, same on both sites. */
-  .doccard { width:100%; border:1px solid var(--line); border-radius:16px; background:var(--panel); box-shadow:var(--sh); overflow:hidden; }
-  .doccard-head { display:flex; align-items:center; gap:10px; width:100%; box-sizing:border-box; padding:12px 16px; border:0; background:transparent; color:var(--fg); font:inherit; text-align:left; cursor:pointer; }
+  .doccard { width:100%; border:1px solid var(--them-line); border-radius:var(--bub-r); background:var(--them-bg); box-shadow:var(--sh); overflow:hidden; }
+  .doccard-head { display:flex; align-items:center; gap:10px; width:100%; box-sizing:border-box; padding:13px 18px; border:0; background:transparent; color:var(--fg); font:inherit; text-align:left; cursor:pointer; }
   .doccard-head:hover { background:var(--panel2); }
   .doccard-head .t { flex:1 1 auto; min-width:0; font-size:14.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .doccard-head .tg { flex:0 0 auto; font-size:12.5px; color:var(--mut); }
-  .doccard-body { padding:2px 16px 12px; border-top:1px solid var(--line); }
+  .doccard-body { padding:2px 18px 14px; border-top:1px solid var(--them-line); }
   .doccard-body .bubble.md { padding:8px 0 0; }
   /* Message extras: replyTo quote bar, reactions badge row, widget placeholder card. */
-  .replyto { max-width:min(var(--bw),85%); padding:6px 12px; border-left:3px solid var(--acc); border-radius:0 10px 10px 0; background:var(--panel2); color:var(--mut); font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .replyto { max-width:min(var(--bw),78%); padding:7px 13px; border-left:3px solid var(--acc); border-radius:0 14px 14px 0; background:var(--panel2); color:var(--mut); font-size:13.5px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
   .reactions { display:flex; flex-wrap:wrap; gap:4px; padding:0 6px; }
   .reactions .reaction { font-size:12px; line-height:18px; padding:0 8px; border:1px solid var(--line); border-radius:999px; background:var(--panel2); color:var(--fg); }
-  .widgetcard { width:min(var(--bw),100%); border:1px dashed var(--line); border-radius:16px; background:var(--panel); padding:12px 16px; }
+  .widgetcard { width:min(var(--bw),100%); border:1px dashed var(--them-line); border-radius:var(--bub-r); background:var(--them-bg); padding:14px 18px; }
   .widgetcard .wt { font-size:14.5px; font-weight:600; overflow-wrap:anywhere; }
   .widgetcard .ws { margin-top:4px; color:var(--mut); font-size:13.5px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
   .widgetcard .wh { margin-top:8px; color:var(--cap); font-size:12px; }
@@ -253,39 +257,40 @@
   .loadmore { text-align:center; padding:6px; color:var(--mut); font-size:12px; cursor:pointer; }
   .daysep { text-align:center; color:var(--mut); font-size:11px; margin:8px 0 2px; }
   #conv { padding:0 !important; }
-  .txcol { max-width:min(calc(var(--bw) + 48px), 100%); margin:0 auto; padding:16px 24px 20px; display:flex; flex-direction:column; gap:18px; }
+  .txcol { max-width:min(calc(var(--bw) + 48px), 100%); margin:0 auto; padding:18px 24px 22px; display:flex; flex-direction:column; gap:20px; }
   .txcol .daysep, .txcol .timesep { text-align:center; color:var(--cap); font-size:11.5px; letter-spacing:.02em; padding:10px 0 0; }
-  .row { display:flex; flex-direction:column; gap:6px; }
+  .row { display:flex; flex-direction:column; gap:5px; }
   .row.me { align-items:flex-end; }
   .row.them { align-items:flex-start; }
-  .bubble { max-width:min(var(--bw),85%); padding:10px 16px; border-radius:20px; font-size:15px; line-height:1.55; white-space:pre-wrap; word-break:break-word; }
+  .bubble { max-width:min(var(--bw),78%); padding:var(--bub-pad); border-radius:var(--bub-r); font:400 var(--bub-fs)/var(--bub-lh) var(--bub-font); letter-spacing:0; white-space:pre-wrap; word-break:break-word; }
   .row.me .bubble { background:var(--me); color:var(--mefg); }
-  .row.them .bubble { background:var(--panel); border:1px solid var(--line); color:var(--fg); max-width:min(var(--bw),92%); padding:12px 16px; border-radius:20px; font-size:15px; line-height:1.65; }
+  .row.them .bubble { background:var(--them-bg); border:1px solid var(--them-line); color:var(--fg); max-width:min(var(--bw),92%); }
   .bubble .more { display:block; margin-top:6px; font-size:12.5px; color:var(--mut); text-decoration:none; }
   /* Rich text inside bubbles: document typography, bubble frame for both roles. */
   .row.them .bubble.md { max-width:min(var(--bw),92%); white-space:normal; }
-  .row.me .bubble.md { max-width:min(720px,100%); white-space:normal; }
+  .row.me .bubble.md { max-width:min(var(--bw),78%); white-space:normal; }
   .bubble.md .md-body.clamp { max-height:300px; overflow:hidden; -webkit-mask-image:linear-gradient(#000 75%,transparent); mask-image:linear-gradient(#000 75%,transparent); }
   .bubble.md h1, .bubble.md h2, .bubble.md h3, .bubble.md h4, .bubble.md h5 { font-size:15px; font-weight:650; margin:18px 0 6px; line-height:1.4; letter-spacing:-.01em; }
-  .bubble.md h1 { font-size:20px; } .bubble.md h2 { font-size:17px; } .bubble.md h3 { font-size:15.5px; }
+  .bubble.md h1 { font-size:20px; } .bubble.md h2 { font-size:17.5px; } .bubble.md h3 { font-size:16px; }
   .bubble.md > .md-body > :first-child, .bubble.md h1:first-child, .bubble.md h2:first-child { margin-top:0; }
-  .bubble.md p { margin:8px 0; }
-  .bubble.md ul, .bubble.md ol { margin:8px 0; padding-left:22px; }
-  .bubble.md li { margin:4px 0; }
+  .bubble.md > .md-body > :last-child { margin-bottom:0; }
+  .bubble.md p { margin:10px 0; }
+  .bubble.md ul, .bubble.md ol { margin:10px 0; padding-left:24px; }
+  .bubble.md li { margin:5px 0; }
   .bubble.md li > p { margin:0; }
   .bubble.md code { font:12.5px/1.45 Consolas, "Cascadia Mono", "SF Mono", Menlo, monospace; background:rgba(127,127,127,.16); padding:1px 5px; border-radius:5px; }
-  .bubble.md pre { background:var(--panel2); border:1px solid var(--line); padding:12px 14px; border-radius:12px; overflow:auto; margin:10px 0; white-space:pre; }
+  .bubble.md pre { background:var(--panel2); border:1px solid var(--them-line); padding:12px 15px; border-radius:14px; overflow:auto; margin:12px 0; white-space:pre; }
   .bubble.md pre code { background:none; padding:0; font-size:12.5px; }
-  .bubble.md blockquote { margin:10px 0; padding:2px 14px; border-left:3px solid var(--line); color:var(--mut); }
+  .bubble.md blockquote { margin:12px 0; padding:2px 15px; border-left:3px solid var(--line); color:var(--mut); }
   .bubble.md table { border-collapse:collapse; margin:10px 0; font-size:13.5px; display:block; max-width:100%; overflow-x:auto; }
   .bubble.md th, .bubble.md td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
   .bubble.md th { font-weight:600; background:rgba(127,127,127,.12); }
   .bubble.md a { color:var(--acc); text-decoration:none; } .bubble.md a:hover { text-decoration:underline; }
   .bubble.md hr { border:0; border-top:1px solid var(--line); margin:8px 0; }
-  .bubble.md img { max-width:100%; border-radius:12px; }
+  .bubble.md img { max-width:100%; border-radius:14px; }
   .bubble .more:hover { color:var(--fg); }
-  .row .meta { font-size:11px; color:var(--cap); padding:0 6px; }
-  .row .att { display:inline-flex; align-items:center; gap:6px; max-width:min(100%, var(--bw)); border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:12px; padding:6px 12px; margin:0 6px 0 0; font-size:12.5px; vertical-align:top; }
+  .row .meta { font-size:11px; color:var(--cap); padding:0 8px; }
+  .row .att { display:inline-flex; align-items:center; gap:6px; max-width:min(100%, var(--bw)); border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:14px; padding:7px 13px; margin:0 6px 0 0; font-size:12.5px; vertical-align:top; }
   .row .att .nm { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .row .att a { flex:0 0 auto; white-space:nowrap; margin-left:2px; }
   /* Log / Browser-call tabs: full-height monospace panes. */
@@ -338,7 +343,7 @@
     .txcol { padding:4px 10px 10px; }
     .col .ft { padding:0 10px 10px; }
     .bubble { max-width:88%; }
-    .row.them .bubble, .row.them .bubble.md { max-width:94%; } .row.me .bubble.md { max-width:100%; }
+    .row.them .bubble, .row.them .bubble.md { max-width:94%; } .row.me .bubble.md { max-width:92%; }
     .typing .live { max-width:180px; }
           .diag { grid-template-columns:1fr; }
     .pane { height:44vh; }
