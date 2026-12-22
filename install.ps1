@@ -176,7 +176,8 @@ if (-not (Test-Path $cfg)) {
 if ($Repo -ne 'o3ku/agent-browse-bridge') {
   $cfgText = Get-Content $cfg -Raw -Encoding UTF8
   if ($cfgText -notmatch '(?m)^\s*releaseRepo:\s*\S') {
-    $cfgText = $cfgText -replace '(?m)^web:\s*$', "web:`n  releaseRepo: $Repo"
+    if ($cfgText -match '(?m)^web:.*$') { $cfgText = $cfgText -replace '(?m)^(web:.*)$', "`$1`n  releaseRepo: $Repo" }
+    else { $cfgText = $cfgText.TrimEnd() + "`nweb:`n  releaseRepo: $Repo`n" }
     [IO.File]::WriteAllText($cfg, $cfgText, (New-Object Text.UTF8Encoding $false))
     Say "config.yaml releaseRepo -> $Repo (self-update follows this repo)"
   }

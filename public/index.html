@@ -1917,6 +1917,7 @@
     ['tracker.quietPolls', '完成判定静默次数', 'number'],
     ['tracker.timeoutMs', '最长等待 ms', 'number'],
     ['web.port', '控制台端口', 'number'],
+    ['web.releaseRepo', '自更新仓库（owner/repo，空=上游）', 'text'],
   ];
   let cfg = null;
   const get = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
