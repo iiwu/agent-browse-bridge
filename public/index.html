@@ -548,6 +548,7 @@
 <body>
 <div id="notices" role="status"></div>
 <header>
+  <button class="icon" id="toggleList" title="隐藏会话列表（Ctrl+\）" aria-label="显示/隐藏会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
   <button id="logoBtn" title="agent-bridge · 返回会话概览" aria-label="返回会话概览"><svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 21h22M6 17q10-17 20 0M10 13v8m12-8v8m-6-12v12"/></svg></button>
   <div class="headnodes" id="nodeTabs" role="tablist" aria-label="节点"></div>
   <div class="tools">
@@ -580,7 +581,6 @@
       <div class="col tx home">
         <div class="chattabs" id="chatTabs" role="tablist" aria-label="打开的会话" hidden></div>
         <div class="hd">
-          <button class="icon" id="toggleList" title="隐藏会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
           <button class="icon" id="backToList" title="返回会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg></button>
           <button class="icon" id="goHome" title="返回会话概览"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9H3zM9 20v-7h6v7"/></svg></button>
           <b id="taskTitle">会话概览</b>
@@ -1976,9 +1976,11 @@
   const traceEl = $('#traces'), logEl = $('#logs');
   $('#clearLogs').onclick = () => { logEl.innerHTML = ''; }; $('#clearTraces').onclick = () => { traceEl.innerHTML = ''; };
   // Task list visibility (desktop): persisted; on phones the list and the conversation are exclusive anyway.
-  const setListHidden = (hide) => { document.body.classList.toggle('hide-list', !!hide); localStorage.setItem('agent_bridge_hidelist', hide ? '1' : '0'); $('#toggleList').title = hide ? '显示会话列表' : '隐藏会话列表'; };
+  const setListHidden = (hide) => { document.body.classList.toggle('hide-list', !!hide); localStorage.setItem('agent_bridge_hidelist', hide ? '1' : '0'); $('#toggleList').title = (hide ? '显示会话列表' : '隐藏会话列表') + '（Ctrl+\\）'; };
   setListHidden(localStorage.getItem('agent_bridge_hidelist') === '1');
-  $('#toggleList').onclick = () => setListHidden(!document.body.classList.contains('hide-list'));
+  const toggleList = () => setListHidden(!document.body.classList.contains('hide-list'));
+  $('#toggleList').onclick = toggleList;
+  document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); toggleList(); } });
   function addTrace(e) {
     const key = selected ? chatKeyOf(selected) : '';
     // Traces caused by a send carry its chatKey; the console's own reads/status carry none and are always shown.
