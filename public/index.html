@@ -520,7 +520,20 @@
   .cfg-adv .form { margin-top:10px; }
   .cfg-actions { margin-top:18px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .cfgpathline { margin-top:14px; overflow-wrap:anywhere; }
-  #set-diag .diag { margin-top:22px; height:52vh; min-height:320px; }
+  /* diagnostics drawer: fixed right, main narrows via margin (no overlay, no mask) */
+  #diagDrawer { position:fixed; top:50px; right:0; bottom:0; width:min(440px,92vw); z-index:40; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); }
+  #diagDrawer[hidden] { display:none; }
+  body.diag-open main { margin-right:min(440px,92vw); }
+  .diag-head { flex:none; display:flex; align-items:center; justify-content:space-between; padding:10px 14px 6px; }
+  .diag-body { flex:1; min-height:0; overflow:auto; padding:0 14px 16px; }
+  .diag-body h3 { margin:16px 0 6px; font-size:13px; }
+  .diag-body .diag { margin-top:16px; display:grid; grid-template-columns:1fr; gap:12px; }
+  .diag-body .pane { height:34vh; min-height:180px; }
+  #diagBtn[aria-pressed="true"] { color:var(--acc); background:color-mix(in srgb,var(--acc) 12%,var(--panel)); }
+  @media (max-width:820px) {
+    #diagDrawer { top:0; width:100vw; z-index:60; }
+    body.diag-open main { margin-right:0; }
+  }
   .pane { border-radius:10px; box-shadow:none; }
   th, td { border-bottom:1px solid color-mix(in srgb, var(--line) 55%, transparent); }
   @media (max-width:820px) {
@@ -530,7 +543,6 @@
     .settings { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); gap:8px; padding:6px 16px 0; }
     .setnav { flex-direction:row; overflow-x:auto; scrollbar-width:none; }
     .setnav::-webkit-scrollbar { display:none; }
-    #set-diag .diag { height:auto; }
     .agentbar .astate { max-width:34vw; }
   }
 
@@ -552,10 +564,10 @@
   <div class="headnodes" id="nodeTabs" role="tablist" aria-label="节点"></div>
   <div class="tools">
     <button id="statusBtn" title="连接状态" aria-haspopup="menu" aria-expanded="false"><span class="dot" id="hdot"></span><span id="runtime">连接中</span><span id="verDot" hidden title="有新版本"></span></button>
+    <button class="icon" id="diagBtn" title="诊断" aria-label="诊断" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg></button>
     <button class="icon" id="settingsBtn" title="设置（Ctrl+,）" aria-label="设置" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg></button>
     <div id="sysMenu" role="menu" hidden>
       <button class="mi" id="ver" role="menuitem" title="版本"><span class="ring"></span><span class="vtxt">v?</span><span class="mi-hint" id="verHint">检查更新</span></button>
-      <button class="mi" id="menuDiag" role="menuitem">诊断<span class="mi-hint">relay · 标签页 · 日志</span></button>
       <div class="mi-sep"></div>
       <button class="mi" id="notifyBtn" role="menuitem" title="开启浏览器通知：页面在后台时，新回复 / 待选择 / 无法发送会弹系统通知"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0M12 3V2"/></svg>浏览器通知<span class="mi-hint" id="notifyState"></span></button>
       <button class="mi" id="themeBtn" role="menuitem" aria-label="切换明暗主题"></button>
@@ -607,6 +619,21 @@
   </section>
 </main>
 
+<aside id="diagDrawer" aria-label="诊断" hidden>
+  <div class="diag-head"><b>诊断</b><button class="icon" id="diagClose" title="关闭（Esc）" aria-label="关闭诊断">×</button></div>
+  <div class="diag-body">
+  <h3>Hub</h3>
+  <div id="relay" class="mono">…</div>
+  <h3>标签页</h3>
+  <table id="tabs"><thead><tr><th>标签页</th><th>标签组</th><th>选项</th><th>地址</th><th></th></tr></thead><tbody></tbody></table>
+  <div class="diag">
+    <div class="pane"><div class="ph">日志<button class="ghost sm" id="clearLogs" title="清空这里的显示（Hub 日志文件不受影响）">清空</button></div><div class="tabpane" id="logs"></div></div>
+    <div class="pane"><div class="ph">调用记录<button class="ghost sm" id="clearTraces" title="清空这里的显示">清空</button></div><div class="tabpane" id="traces"></div></div>
+  </div>
+
+  </div>
+</aside>
+
 <div id="settingsBack" class="set-back" hidden>
   <div class="set-modal" role="dialog" aria-modal="true" aria-label="设置">
     <div class="set-head"><b>设置</b><button class="icon" id="settingsClose" title="关闭（Esc）" aria-label="关闭设置">×</button></div>
@@ -614,7 +641,6 @@
     <div class="setnav" role="navigation" aria-label="设置分区">
       <button data-set="set-driver" class="active">驱动与连接</button>
       <button data-set="set-peers">节点配对</button>
-      <button data-set="set-diag">诊断</button>
       <button data-set="set-about">关于与更新</button>
     </div>
     <div class="setbody">
@@ -642,17 +668,6 @@
       <h3>已配对</h3>
       <table id="peers"><thead><tr><th>名称</th><th>版本</th><th>地址</th><th>配对于</th><th></th></tr></thead><tbody></tbody></table>
       <p class="hint">断开是双向的：对方那边也会看不到你。</p>
-    </div>
-    <div class="setsec" id="set-diag">
-      <h2>诊断</h2>
-      <h3>Hub</h3>
-      <div id="relay" class="mono">…</div>
-      <h3>标签页</h3>
-      <table id="tabs"><thead><tr><th>标签页</th><th>标签组</th><th>选项</th><th>地址</th><th></th></tr></thead><tbody></tbody></table>
-      <div class="diag">
-        <div class="pane"><div class="ph">日志<button class="ghost sm" id="clearLogs" title="清空这里的显示（Hub 日志文件不受影响）">清空</button></div><div class="tabpane" id="logs"></div></div>
-        <div class="pane"><div class="ph">调用记录<button class="ghost sm" id="clearTraces" title="清空这里的显示">清空</button></div><div class="tabpane" id="traces"></div></div>
-      </div>
     </div>
     <div class="setsec" id="set-about">
       <h2>关于与更新</h2>
@@ -793,7 +808,18 @@
     document.querySelectorAll('.setnav button').forEach((x) => x.classList.toggle('active', x === b));
     document.getElementById(b.dataset.set)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
-  if (wantSettings) openSettings(wantSettings);
+  if (wantSettings && wantSettings !== 'set-diag') openSettings(wantSettings);
+  // Diagnostics drawer: top-bar icon toggles a non-modal right drawer; the conversation narrows
+  // (main margin) instead of being covered. Not persisted — closed by default.
+  const setDiag = (open) => {
+    $('#diagDrawer').hidden = !open;
+    document.body.classList.toggle('diag-open', !!open);
+    $('#diagBtn').setAttribute('aria-pressed', String(!!open));
+    if (open) loadStatus();
+  };
+  $('#diagBtn').onclick = () => setDiag($('#diagDrawer').hidden);
+  $('#diagClose').onclick = () => { setDiag(false); $('#diagBtn').focus(); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#diagDrawer').hidden && !settingsOpen) { setDiag(false); $('#diagBtn').focus(); } });
   // Status dot menu: version/update, diagnostics, notify, theme, long-message collapse — everything
   // that used to crowd the header lives here; the dot alone stays visible (red + text when broken).
   { const btn = $('#statusBtn'), menu = $('#sysMenu');
@@ -801,7 +827,6 @@
     btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', String(!menu.hidden)); };
     document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) close(); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { close(); btn.focus(); } });
-    $('#menuDiag').onclick = () => { close(); openSettings('set-diag'); };
     menu.addEventListener('click', (e) => { if (e.target.closest('#ver')) close(); });
   }
 
