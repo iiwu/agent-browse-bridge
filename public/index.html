@@ -9,15 +9,15 @@
     --bw:clamp(560px,55vw,880px); /* chat content max width: adaptive to viewport, no user setting */
     --sidew:280px; /* sidebar width; drag the divider, persisted */
     --bg:#171717; --panel:#1e1e1e; --panel2:#262626; --line:#333333; --fg:#ececec; --mut:#a3a3a3;
-    --acc:#6ea8fe; --accfg:#0b1220; --ok:#3ecf8e; --warn:#f5b454; --err:#ff6b6b; --input:#1e1e1e; --me:#2f2f2f; --mefg:#ececec; --them:transparent; --logbg:#0b0d11; --sel:#2a2a2a; --colbg:#181819; --comp-bg:rgba(37,48,60,.76); --comp-sh:0 2px 8px rgba(0,0,0,.35), 0 2px 16px rgba(0,0,0,.25); --comp-hover:rgba(255,255,255,.08); --send:#ececec; --sendfg:#171717; --cap:#8f97a7; --sh:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.22); --hover:rgba(255,255,255,.06);
+    --acc:#6ea8fe; --accfg:#0b1220; --ok:#3ecf8e; --warn:#f5b454; --err:#ff6b6b; --input:#1e1e1e; --me:#3a3a3a; --mefg:#ececec; --them:transparent; --logbg:#0b0d11; --sel:#2a2a2a; --colbg:#181819; --comp-bg:rgba(37,48,60,.76); --comp-sh:0 2px 8px rgba(0,0,0,.35), 0 2px 16px rgba(0,0,0,.25); --comp-hover:rgba(255,255,255,.08); --send:#ececec; --sendfg:#171717; --cap:#8f97a7; --sh:0 1px 2px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.22); --hover:rgba(255,255,255,.06);
   }
   [data-theme="light"] {
     --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#666666;
-    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#ececec; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#e2e2dc; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
   }
   @media (prefers-color-scheme: light) { :root:not([data-theme]) {
     --bg:#f7f7f5; --panel:#ffffff; --panel2:#f0f0ee; --line:#e5e5e0; --fg:#1a1a1a; --mut:#666666;
-    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#ececec; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
+    --acc:#2563eb; --accfg:#ffffff; --ok:#15803d; --warn:#b45309; --err:#dc2626; --input:#ffffff; --me:#e2e2dc; --mefg:#1a1a1a; --them:transparent; --logbg:#ffffff; --sel:#eeeeec; --colbg:#fcfcfc; --comp-bg:rgba(255,255,255,.76); --comp-sh:0 2px 8px rgba(17,17,18,.08), 0 2px 16px rgba(17,17,18,.04); --comp-hover:rgba(17,17,18,.06); --send:#1a1a1a; --sendfg:#ffffff; --cap:#5f6368; --sh:0 1px 2px rgba(17,17,18,.05), 0 6px 18px rgba(17,17,18,.06); --hover:rgba(17,17,18,.05);
   } }
   * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
   ::-webkit-scrollbar { width:8px; height:8px; } ::-webkit-scrollbar-thumb { background:var(--line); border-radius:8px; } ::-webkit-scrollbar-track { background:transparent; }
@@ -264,11 +264,10 @@
   .row.them { align-items:flex-start; }
   .bubble { max-width:min(var(--bw),85%); padding:10px 16px; border-radius:20px; font-size:15px; line-height:1.55; white-space:pre-wrap; word-break:break-word; }
   .row.me .bubble { background:var(--me); color:var(--mefg); }
-  .row.them { align-items:stretch; }
-  .row.them .bubble { background:transparent; color:var(--fg); max-width:100%; padding:2px 0; border-radius:0; font-size:15px; line-height:1.65; }
+  .row.them .bubble { background:var(--panel); border:1px solid var(--line); color:var(--fg); max-width:min(var(--bw),92%); padding:12px 16px; border-radius:6px 20px 20px 20px; font-size:15px; line-height:1.65; }
   .bubble .more { display:block; margin-top:6px; font-size:12.5px; color:var(--mut); text-decoration:none; }
-  /* Rich text: assistant reads as a document (no bubble); user rich keeps the pill. */
-  .row.them .bubble.md { max-width:100%; white-space:normal; }
+  /* Rich text inside bubbles: document typography, bubble frame for both roles. */
+  .row.them .bubble.md { max-width:min(var(--bw),92%); white-space:normal; }
   .row.me .bubble.md { max-width:min(720px,100%); white-space:normal; }
   .bubble.md .md-body.clamp { max-height:300px; overflow:hidden; -webkit-mask-image:linear-gradient(#000 75%,transparent); mask-image:linear-gradient(#000 75%,transparent); }
   .bubble.md h1, .bubble.md h2, .bubble.md h3, .bubble.md h4, .bubble.md h5 { font-size:15px; font-weight:650; margin:18px 0 6px; line-height:1.4; letter-spacing:-.01em; }
@@ -343,7 +342,7 @@
     .txcol { padding:4px 10px 10px; }
     .col .ft { padding:0 10px 10px; }
     .bubble { max-width:88%; }
-    .row.them .bubble, .row.them .bubble.md, .row.me .bubble.md { max-width:100%; }
+    .row.them .bubble, .row.them .bubble.md { max-width:94%; } .row.me .bubble.md { max-width:100%; }
     .typing .live { max-width:180px; }
           .diag { grid-template-columns:1fr; }
     .pane { height:44vh; }
