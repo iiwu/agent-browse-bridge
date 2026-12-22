@@ -87,8 +87,15 @@ async fn run() -> Result<()> {
     // browser, or CDP straight to a dedicated Edge profile (no relay, no extension). Adapters only see
     // the Driver enum; the variable keeps its historical name to keep the diff small.
     let browse = Arc::new(if cfg.use_cdp() {
-        log(format!("driver: cdp (dedicated Edge profile, debugging port {})", cfg.cdp().port));
-        driver::Driver::Cdp(Arc::new(cdp::Cdp::new(cfg.cdp(), log.clone(), Some(trace))))
+        let profiles = cfg.cdp_profiles();
+        log(format!("driver: cdp ({} dedicated Edge profile(s): {})", profiles.len(),
+            profiles.iter().map(|p| format!("{}:{}", p.name, p.port)).collect::<Vec<_>>().join(", ")));
+        // Route each configured site's tab to its profile (`muse@alt` -> alt, no suffix -> first).
+        let tab_profile: std::collections::HashMap<String, usize> = cfg.tabs.keys()
+            .map(|site| (config::site_slug(site), cfg.cdp_profile_index(site, &profiles))).collect();
+        let pool: Vec<Arc<cdp::Cdp>> = profiles.into_iter()
+            .map(|p| Arc::new(cdp::Cdp::new(p, log.clone(), Some(trace.clone())))).collect();
+        driver::Driver::Cdp(Arc::new(driver::CdpPool::new(pool, tab_profile)))
     } else {
         driver::Driver::Browse(Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(trace))))
     });

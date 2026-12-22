@@ -51,10 +51,40 @@ pub struct CdpCfg {
     pub auto_launch: bool,
     /// Start the dedicated window minimized. Default false (visible window, like the Browse tabs).
     pub start_minimized: bool,
+    /// Multi-profile form: one dedicated browser per entry, routed by the site's `@suffix`
+    /// (`muse@alt` -> profile `alt`; no suffix -> first profile). When present and non-empty it
+    /// wins over the flat fields above, which remain as the legacy single-profile form.
+    pub profiles: Option<Vec<CdpProfileCfg>>,
+    /// Resolved profile name (not a config key in the flat form; set by `cdp_profiles`).
+    #[serde(skip)]
+    pub name: String,
+    /// True for the legacy flat form: its default profile dir stays `edge-cdp-profile` (no name
+    /// suffix) so an existing login is not orphaned by the multi-profile upgrade.
+    #[serde(skip)]
+    pub legacy_default_dir: bool,
 }
 impl Default for CdpCfg {
     fn default() -> Self {
-        Self { port: 9222, profile_dir: None, exe_path: None, auto_launch: true, start_minimized: false }
+        Self { port: 9222, profile_dir: None, exe_path: None, auto_launch: true, start_minimized: false,
+               profiles: None, name: "main".into(), legacy_default_dir: true }
+    }
+}
+
+/// One entry of `cdp.profiles`. Everything but `name` is optional: port defaults to 9222 + index,
+/// profileDir to `%LOCALAPPDATA%\agent-bridge\edge-cdp-profile-<name>`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CdpProfileCfg {
+    pub name: String,
+    pub port: Option<u16>,
+    pub profile_dir: Option<String>,
+    pub exe_path: Option<String>,
+    pub auto_launch: Option<bool>,
+    pub start_minimized: Option<bool>,
+}
+impl Default for CdpProfileCfg {
+    fn default() -> Self {
+        Self { name: String::new(), port: None, profile_dir: None, exe_path: None, auto_launch: None, start_minimized: None }
     }
 }
 
@@ -103,6 +133,43 @@ impl Config {
     }
     pub fn cdp(&self) -> CdpCfg {
         self.cdp.clone().unwrap_or_default()
+    }
+    /// Resolved CDP profiles, in config order. `cdp.profiles` (non-empty) wins; otherwise the flat
+    /// legacy fields become ONE profile named after `defaultBrowser` (else `main`) keeping the old
+    /// default profile dir. Blank/duplicate names in the list are dropped (first wins).
+    pub fn cdp_profiles(&self) -> Vec<CdpCfg> {
+        let flat = self.cdp();
+        if let Some(list) = &flat.profiles {
+            let mut out: Vec<CdpCfg> = Vec::new();
+            for (i, pr) in list.iter().enumerate() {
+                let name = pr.name.trim().to_string();
+                if name.is_empty() || out.iter().any(|c: &CdpCfg| c.name == name) { continue; }
+                out.push(CdpCfg {
+                    port: pr.port.unwrap_or(9222 + i as u16),
+                    profile_dir: pr.profile_dir.clone(),
+                    exe_path: pr.exe_path.clone(),
+                    auto_launch: pr.auto_launch.unwrap_or(true),
+                    start_minimized: pr.start_minimized.unwrap_or(false),
+                    profiles: None,
+                    name,
+                    legacy_default_dir: false,
+                });
+            }
+            if !out.is_empty() { return out; }
+        }
+        let mut one = flat;
+        one.profiles = None;
+        one.name = self.default_browser.as_deref().map(|b| b.trim().strip_suffix("-this-computer").unwrap_or(b.trim()).to_string())
+            .filter(|b| !b.is_empty()).unwrap_or_else(|| "main".into());
+        one.legacy_default_dir = true;
+        vec![one]
+    }
+    /// Which CDP profile drives a site: the `@suffix` names it (`muse@alt`, also `muse@alt-this-computer`
+    /// / `muse@alt-<host>`); no suffix or an unknown suffix -> the first profile.
+    pub fn cdp_profile_index(&self, site: &str, profiles: &[CdpCfg]) -> usize {
+        let Some(suffix) = crate::types::browser_of(site) else { return 0 };
+        let suffix = suffix.strip_suffix("-this-computer").unwrap_or(suffix);
+        profiles.iter().position(|p| p.name == suffix || suffix.starts_with(&format!("{}-", p.name))).unwrap_or(0)
     }
     pub fn tracker(&self) -> TrackerCfg {
         self.tracker.clone().unwrap_or_default()
@@ -210,6 +277,32 @@ mod tests {
         // A typo must not silently switch drivers.
         let c: Config = serde_yaml::from_str("driver: cdp2\ntabs:\n  muse: muse\n").unwrap();
         assert!(!c.use_cdp());
+    }
+
+    #[test]
+    fn cdp_profiles_legacy_and_multi() {
+        // Legacy flat form: one profile, name from defaultBrowser, old default dir kept.
+        let c: Config = serde_yaml::from_str("driver: cdp\ndefaultBrowser: edge\ncdp:\n  port: 9333\ntabs:\n  muse: muse\n").unwrap();
+        let ps = c.cdp_profiles();
+        assert_eq!(ps.len(), 1);
+        assert_eq!((ps[0].name.as_str(), ps[0].port, ps[0].legacy_default_dir), ("edge", 9333, true));
+        // No defaultBrowser -> "main".
+        let c: Config = serde_yaml::from_str("driver: cdp\ntabs:\n  muse: muse\n").unwrap();
+        assert_eq!(c.cdp_profiles()[0].name, "main");
+        // Multi form wins over flat fields; ports default 9222+index; blank/dup names dropped.
+        let text = "driver: cdp\ncdp:\n  port: 9999\n  profiles:\n    - name: main\n    - name: alt\n      profileDir: D:/alt-profile\n      autoLaunch: false\n    - name: alt\n    - name: ''\n    - name: work\n      port: 9400\n      startMinimized: true\ntabs:\n  muse: muse\n  muse@alt: muse\n";
+        let c: Config = serde_yaml::from_str(text).unwrap();
+        let ps = c.cdp_profiles();
+        assert_eq!(ps.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["main", "alt", "work"]);
+        assert_eq!(ps.iter().map(|p| p.port).collect::<Vec<_>>(), [9222, 9223, 9400]);
+        assert_eq!(ps[1].profile_dir.as_deref(), Some("D:/alt-profile"));
+        assert!(!ps[1].auto_launch && ps[2].start_minimized && !ps[0].legacy_default_dir);
+        // Routing: suffix picks the profile, no/unknown suffix -> first.
+        assert_eq!(c.cdp_profile_index("muse@alt", &ps), 1);
+        assert_eq!(c.cdp_profile_index("muse@alt-this-computer", &ps), 1);
+        assert_eq!(c.cdp_profile_index("hark@work", &ps), 2);
+        assert_eq!(c.cdp_profile_index("muse", &ps), 0);
+        assert_eq!(c.cdp_profile_index("muse@nope", &ps), 0);
     }
 
     #[test]

@@ -114,14 +114,17 @@ impl Cdp {
     fn profile_dir(&self) -> String {
         if let Some(p) = &self.cfg.profile_dir { return p.clone(); }
         let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
-        format!("{local}\\agent-bridge\\edge-cdp-profile")
+        // Legacy flat config keeps the original dir (login survives); named profiles get their own.
+        if self.cfg.legacy_default_dir { format!("{local}\\agent-bridge\\edge-cdp-profile") }
+        else { format!("{local}\\agent-bridge\\edge-cdp-profile-{}", self.cfg.name) }
     }
+    pub fn profile_name(&self) -> &str { &self.cfg.name }
 
     async fn launch(&self) -> Result<()> {
         let exe = self.exe_path().ok_or_else(|| anyhow!("cdp: 找不到 msedge.exe，请在 config.yaml 的 cdp.exePath 指定"))?;
         let profile = self.profile_dir();
         let _ = std::fs::create_dir_all(&profile);
-        (self.log)(format!("cdp: 启动专用 Edge（profile {profile}，调试端口 {}）…", self.cfg.port));
+        (self.log)(format!("cdp[{}]: 启动专用 Edge（profile {profile}，调试端口 {}）…", self.cfg.name, self.cfg.port));
         let mut cmd = std::process::Command::new(&exe);
         cmd.args([
             format!("--remote-debugging-port={}", self.cfg.port),
@@ -566,12 +569,13 @@ impl Cdp {
                 json!({
                     "connected": true, "driver": "cdp",
                     "browser": ver.get("Browser"), "protocolVersion": ver.get("Protocol-Version"),
-                    "extension": {"browserConnected": true, "browsers": [{"id": "cdp", "name": "Edge (CDP)", "default": true, "connected": true}]},
+                    "extension": {"browserConnected": true, "browsers": [{"id": format!("cdp-{}", self.cfg.name), "name": format!("Edge (CDP {})", self.cfg.name), "default": true, "connected": true}]},
+                    "profile": self.cfg.name,
                     "tabs": tabs.iter().filter(|t| t.get("type").and_then(|x| x.as_str()) == Some("page"))
                         .map(|t| json!({"id": t.get("id"), "url": t.get("url"), "title": t.get("title")})).collect::<Vec<_>>(),
                 })
             }
-            Err(e) => json!({"connected": false, "driver": "cdp", "error": e.to_string()}),
+            Err(e) => json!({"connected": false, "driver": "cdp", "profile": self.cfg.name, "error": e.to_string()}),
         };
         *self.status_cache.lock() = Some((Instant::now(), v.clone()));
         v

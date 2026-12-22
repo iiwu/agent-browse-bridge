@@ -526,6 +526,15 @@
     #set-diag .diag { height:auto; }
     .agentbar .astate { max-width:34vw; }
   }
+
+  .pf-list { display:flex; flex-direction:column; gap:10px; }
+  .pf-card { border:1px solid var(--line); border-radius:10px; padding:12px 14px; display:grid; grid-template-columns:170px 1fr; gap:8px 12px; align-items:center; }
+  .pf-card label { display:contents; color:var(--mut); }
+  .pf-card input[type=checkbox] { justify-self:start; }
+  .pf-head { grid-column:1 / -1; display:flex; align-items:center; gap:10px; }
+  .pf-head label { display:flex; align-items:center; gap:10px; flex:1; }
+  .pf-head input { flex:1; min-width:0; font-weight:600; }
+  @media (max-width:820px) { .pf-card { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -1970,11 +1979,7 @@
   // [path, label, type, opts, meta, group] — rendered under group headings; 高级 starts folded.
   const FIELDS = [
     ['driver', '驱动模式', 'select', ['browse', 'cdp'], { def: 'browse' }, '驱动模式'],
-    ['cdp.port', 'CDP 调试端口', 'number', null, { ph: '9222（默认）', optional: true }, 'CDP'],
-    ['cdp.profileDir', 'CDP profile 目录', 'text', null, { ph: '默认 %LOCALAPPDATA%\\agent-bridge\\edge-cdp-profile', optional: true }, 'CDP'],
-    ['cdp.exePath', 'CDP 浏览器 exe', 'text', null, { ph: '空 = 自动找 Edge', optional: true }, 'CDP'],
-    ['cdp.autoLaunch', 'CDP 自动拉起浏览器', 'checkbox', null, { def: true }, 'CDP'],
-    ['cdp.startMinimized', 'CDP 窗口最小化启动', 'checkbox', null, { def: false }, 'CDP'],
+    ['__profiles', 'CDP profiles', 'profiles', null, null, 'CDP profile（站点 @后缀选 profile，如 muse@alt）'],
     ['web.port', '控制台端口', 'number', null, null, '控制台与更新'],
     ['web.releaseRepo', '自更新仓库（owner/repo，空=上游）', 'text', null, null, '控制台与更新'],
     ['tracker.pollMs', '轮询间隔 ms', 'number', null, null, '高级'],
@@ -1984,6 +1989,66 @@
   let cfg = null;
   const get = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
   const set = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); let t = o; for (const k of ks) { if (t[k] == null || typeof t[k] !== 'object') t[k] = {}; t = t[k]; } t[last] = v; };
+  // CDP profiles editor: one card per dedicated browser. A legacy flat cdp: config shows as a
+  // single profile (named after defaultBrowser, else main); saving migrates it to cdp.profiles —
+  // the first profile keeps the old default dir only in the flat form, so after migrating, set
+  // profileDir explicitly if the login lived in the old edge-cdp-profile dir.
+  function cfgProfiles() {
+    const c = (cfg && cfg.cdp) || {};
+    if (Array.isArray(c.profiles) && c.profiles.length) return c.profiles;
+    const name = (cfg && cfg.defaultBrowser ? String(cfg.defaultBrowser).replace(/-this-computer$/, '') : '') || 'main';
+    const one = { name };
+    for (const k of ['port', 'profileDir', 'exePath', 'autoLaunch', 'startMinimized']) if (c[k] !== undefined) one[k] = c[k];
+    return [one];
+  }
+  function profileCard(pr) {
+    const card = document.createElement('div'); card.className = 'pf-card';
+    const fld = (key, label, type, val, ph) => {
+      const l = document.createElement('label'); l.textContent = label;
+      const i = document.createElement('input'); i.type = type; i.dataset.pf = key; i.autocomplete = 'off';
+      if (ph) i.placeholder = ph;
+      if (type === 'checkbox') i.checked = !!val; else i.value = val ?? '';
+      l.appendChild(i); return l;
+    };
+    const head = document.createElement('div'); head.className = 'pf-head';
+    head.appendChild(fld('name', '名称（@后缀）', 'text', pr.name, 'main'));
+    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'ghost sm'; rm.textContent = '删除';
+    rm.onclick = () => { card.remove(); };
+    head.appendChild(rm); card.appendChild(head);
+    card.append(
+      fld('port', '调试端口', 'number', pr.port, '9222 起递增（默认）'),
+      fld('profileDir', 'profile 目录', 'text', pr.profileDir, '默认 …\\edge-cdp-profile-<名称>'),
+      fld('exePath', '浏览器 exe', 'text', pr.exePath, '空 = 自动找 Edge'),
+      fld('autoLaunch', '自动拉起浏览器', 'checkbox', pr.autoLaunch !== false),
+      fld('startMinimized', '窗口最小化启动', 'checkbox', !!pr.startMinimized),
+    );
+    return card;
+  }
+  function renderProfiles() {
+    const wrap = document.createElement('div'); wrap.className = 'full pf-list'; wrap.id = 'pfList';
+    for (const pr of cfgProfiles()) wrap.appendChild(profileCard(pr));
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'ghost sm'; add.textContent = '＋ 添加 profile';
+    add.onclick = () => wrap.insertBefore(profileCard({ name: '' }), add);
+    wrap.appendChild(add);
+    const note = document.createElement('div'); note.className = 'hint';
+    note.textContent = '无后缀站点用第一个 profile；muse@alt 用名为 alt 的。端口留空从 9222 起递增。旧单 profile 配置保存后迁移为 profiles 形态。';
+    wrap.appendChild(note);
+    return wrap;
+  }
+  function collectProfiles() {
+    const out = [];
+    for (const card of document.querySelectorAll('#pfList .pf-card')) {
+      const get1 = (k) => card.querySelector('[data-pf="' + k + '"]');
+      const pr = { name: get1('name').value.trim() };
+      const port = get1('port').value.trim(); if (port) pr.port = Number(port);
+      const dir = get1('profileDir').value.trim(); if (dir) pr.profileDir = dir;
+      const exe = get1('exePath').value.trim(); if (exe) pr.exePath = exe;
+      if (!get1('autoLaunch').checked) pr.autoLaunch = false;
+      if (get1('startMinimized').checked) pr.startMinimized = true;
+      out.push(pr);
+    }
+    return out;
+  }
   function renderForm() {
     const f = $('#cfgform'); f.innerHTML = '';
     let curGroup = null, groupBox = null;
@@ -2000,6 +2065,7 @@
         }
       }
       const v = get(cfg, path);
+      if (type === 'profiles') { groupBox.appendChild(renderProfiles()); continue; }
       const l = document.createElement('label'); l.textContent = label; l.htmlFor = 'f_' + path;
       if (type === 'select') { const s = document.createElement('select'); s.id = 'f_' + path; for (const o of (typeof opts === 'function' ? opts() : opts)) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === (v ?? (meta && meta.def))) op.selected = true; s.appendChild(op); } groupBox.append(l, s); continue; }
       const i = document.createElement('input'); i.id = 'f_' + path;
@@ -2009,13 +2075,14 @@
       i.value = type === 'password' ? (v ? '********' + String(v).slice(-4) : '') : (Array.isArray(v) ? v.join(', ') : (v ?? ''));
       groupBox.append(l, i);
     }
-    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = 'driver / CDP / 控制台端口改动需重启 hub 生效；CDP 字段留空 = 用默认值。';
+    const note = document.createElement('div'); note.className = 'full hint'; note.textContent = 'driver / CDP / 控制台端口改动需重启 hub 生效；profile 字段留空 = 用默认值。';
     f.appendChild(note);
   }
   const del = (o, p) => { const ks = p.split('.'); const last = ks.pop(); let t = o; for (const k of ks) { if (t == null || typeof t !== 'object') return; t = t[k]; } if (t && typeof t === 'object') delete t[last]; };
   function collect() {
     const next = JSON.parse(JSON.stringify(cfg ?? {}));
     for (const [path, , type, , meta] of FIELDS) {
+      if (type === 'profiles') continue;
       const el = document.getElementById('f_' + path); if (!el) continue;
       if (meta && meta.optional && String(el.value).trim() === '') { del(next, path); continue; }
       if (type === 'checkbox') {
@@ -2029,11 +2096,16 @@
       else v = el.value.trim();
       set(next, path, v);
     }
-    if (next.cdp && typeof next.cdp === 'object' && !Object.keys(next.cdp).length) delete next.cdp;
+    const profiles = collectProfiles();
+    if (profiles.length) next.cdp = { profiles }; else delete next.cdp;
     return next;
   }
   async function loadConfig() { try { const r = await api('GET', '/api/config'); cfg = r.config; renderForm(); $('#cfgmsg').textContent = ''; } catch (e) { $('#cfgmsg').textContent = '读取失败：' + e.message; } }
   async function save() {
+    const names = collectProfiles().map((p) => p.name);
+    if (names.some((n) => !n) || new Set(names).size !== names.length) {
+      $('#cfgmsg').textContent = '保存失败：CDP profile 名称不能为空且不能重复'; return false;
+    }
     try {
       const next = collect();
       const r = await api('PUT', '/api/config', next);

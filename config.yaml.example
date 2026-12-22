@@ -11,6 +11,14 @@
 #   exePath: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe  # 不填自动找 Edge
 #   autoLaunch: true                # 端口无响应时 hub 拉起浏览器；false=自己按同样参数启动
 #   startMinimized: false           # 专用窗口最小化启动
+# 多 profile（多账号）：写 profiles 列表后以它为准，上面的单 profile 字段忽略。
+# 站点 @后缀选 profile（tabs 里 muse@alt 用 alt），无后缀用第一个。port 不填从 9222 起递增，
+# profileDir 不填 = %LOCALAPPDATA%\agent-bridge\edge-cdp-profile-<name>。
+# cdp:
+#   profiles:
+#     - name: main
+#     - name: alt
+#       startMinimized: true
 relay: http://127.0.0.1:19988        # OpenCode Browse relay（默认 19988）
 # relayToken: <relay-token>          # 默认读 ~/.local/share/browse/relay-token
 group: hark-muse                     # Browse 标签页分组名

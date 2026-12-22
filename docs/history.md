@@ -276,3 +276,5 @@ A（你的面板）──── pair token ────▶ B（另一台，可�
 ## CDP 驱动（driver: cdp，cdp-driver 分支）
 
 与 Browse 驱动并存的第二条链路：hub 直连专用 Edge profile 的 `--remote-debugging-port`（独立 `--user-data-dir`，窗口可见/可最小化），省掉 Browse relay 进程与扩展。裸 CDP（不用 Playwright、不加 `--enable-automation`，`navigator.webdriver` 不置位）；WebSocket 客户端为手写最小 RFC 6455（仅 ws://127.0.0.1，零新依赖，CI `--locked` 不受影响）。上层经 `driver.rs` 的 `Driver` enum 抽象，page adapter JS 不变；snapshot 由 Accessibility.getFullAXTree 转成与 relay 相同的 outline 文本格式，ref 映射到 backendDOMNodeId。config：`driver: browse|cdp`（默认 browse）+ `cdp:` 段（port/profileDir/exePath/autoLaunch/startMinimized）。把现有 Edge User Data 复制到 profileDir 可免重登。实机验证待做：Edge CDP 连接、upload、snapshot 格式、浏览器拉起。
+
+- v0.3.44 控制台重设计：顶栏瘦身（图标+对话/设置+状态点菜单），设置单页分区（驱动与连接/节点配对/诊断/关于与更新），标题行与 agent 状态合并一行，配置分组+高级折叠，删原始 YAML/刷新按钮/概览装饰。v0.3.45 CDP 多 profile：`cdp.profiles` 列表按站点 @后缀路由（无后缀用第一个，port 9222 起递增，旧单 profile 兼容且默认目录不变），设置页 profile 列表编辑。均待实机验证。
