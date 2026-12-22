@@ -34,11 +34,6 @@
   header .dot { width:8px; height:8px; border-radius:50%; background:var(--mut); display:inline-block; box-shadow:0 0 0 3px color-mix(in srgb, var(--mut) 22%, transparent); transition:background .2s; }
   header .dot.ok { background:var(--ok); box-shadow:0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); } header .dot.err { background:var(--err); box-shadow:0 0 0 3px color-mix(in srgb, var(--err) 22%, transparent); }
   header .dot { margin:0 6px; vertical-align:1px; width:7px; height:7px; }
-  nav { display:flex; gap:4px; height:100%; }
-  nav button { background:none; color:var(--mut); border:0; padding:0 13px; font:inherit; font-weight:500; cursor:pointer; position:relative; white-space:nowrap; }
-  nav button:hover { color:var(--fg); }
-  nav button.active { color:var(--acc); font-weight:600; }
-  nav button.active::after { content:''; position:absolute; inset:auto 10px -1px; height:2px; background:currentColor; }
   header .tools { margin-left:auto; display:flex; align-items:center; gap:3px; }
   header button.icon, .debug button.icon { display:grid; place-items:center; border:0; color:var(--mut); width:32px; height:32px; padding:0; }
   header button.icon:hover, .debug button.icon:hover { color:var(--fg); background:var(--hover); }
@@ -84,7 +79,7 @@
   .ntab .cnt { font-size:11px; color:var(--cap); font-variant-numeric:tabular-nums; }
   .ntab.off .nico { opacity:.5; }
   .ntab.off::after { content:'离线'; font-size:10px; color:var(--err); }
-  .listhead.nodes .addnode { width:30px; height:30px; padding:0; justify-content:center; }
+  .headnodes .addnode { width:30px; height:30px; padding:0; justify-content:center; }
   .col .hd { border-bottom:1px solid var(--line); }
   .debug button.icon[aria-pressed="true"] { color:var(--acc); background:color-mix(in srgb,var(--acc) 12%,var(--panel)); }
   .tx.home #agentBar { display:none; }
@@ -332,9 +327,7 @@
     header { padding:0 10px; gap:10px; height:46px; }
     header h1 { font-size:14px; gap:6px; }
     #goHome { display:none; }
-    nav { margin-left:auto; gap:0; }
-    nav button { padding:0 8px; }
-    header .tools { margin-left:0; gap:0; }
+        header .tools { margin-left:0; gap:0; }
     .debug { grid-template-columns:minmax(0,1fr); }
     .col.list { border-right:0; }
     .listsearch input { height:38px; font-size:16px; }
@@ -454,13 +447,12 @@
 
   /* ---- redesign: quiet header, settings page, merged title/status line ---- */
   header { height:46px; padding:0 14px; gap:14px; background:var(--bg); border-bottom:0; }
-  header h1 { font-size:0; }
+  #logoBtn { flex:none; border:0; background:transparent; padding:2px; cursor:pointer; border-radius:9px; }
+  #logoBtn:hover { background:var(--hover); }
+  .headnodes { display:flex; align-items:center; gap:4px; min-width:0; overflow-x:auto; scrollbar-width:none; }
+  .headnodes::-webkit-scrollbar { display:none; }
+  .headnodes .ntab { flex:none; }
   .brand { width:24px; height:24px; border-radius:7px; }
-  nav { align-items:center; gap:2px; }
-  nav button { padding:5px 12px; border-radius:999px; }
-  nav button:hover { background:var(--hover); }
-  nav button.active { color:var(--fg); background:var(--sel); font-weight:600; }
-  nav button.active::after { display:none; }
   header .tools { position:relative; }
   #statusBtn { display:inline-flex; align-items:center; gap:6px; border:0; background:transparent; color:var(--mut); font:inherit; font-size:12px; padding:6px 8px; border-radius:999px; cursor:pointer; }
   #statusBtn:hover { background:var(--hover); }
@@ -490,6 +482,7 @@
   .chattabs { padding-top:2px; }
   .ctab { border:0; background:transparent; border-radius:8px; padding:5px 6px 5px 10px; }
   .ctab.active { background:var(--sel); box-shadow:none; }
+  .ctab.pinned .cn::before { content:'📌'; font-size:9px; margin-right:4px; vertical-align:1px; }
   /* overview: quiet list, no decoration */
   .launch { width:min(560px,100%); padding-bottom:10vh; }
   .launch h2 { text-align:left; font-size:17px; font-weight:600; margin:0 0 14px; }
@@ -497,9 +490,15 @@
   .shortcut { border:0; background:transparent; border-radius:10px; padding:10px 12px; gap:3px; }
   .shortcut:hover { background:var(--hover); border-color:transparent; }
   /* settings: one column, sub-nav left (top on phones), sections separated by space */
-  #tab-settings.active { display:block; overflow:auto; -webkit-overflow-scrolling:touch; }
-  .settings { display:grid; grid-template-columns:150px minmax(0,760px); gap:36px; max-width:980px; margin:0 auto; padding:22px 24px 60px; }
-  .setnav { display:flex; flex-direction:column; gap:2px; position:sticky; top:22px; align-self:start; }
+  .set-back { position:fixed; inset:0; z-index:90; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:22px; }
+  .set-back[hidden] { display:none; }
+  .set-modal { width:min(980px,96vw); height:min(780px,92vh); background:var(--panel); border:1px solid var(--line); border-radius:16px; box-shadow:var(--sh); display:flex; flex-direction:column; overflow:hidden; }
+  .set-head { flex:none; display:flex; align-items:center; padding:14px 18px 6px; }
+  .set-head b { font-size:16px; font-weight:650; }
+  .set-head #settingsClose { margin-left:auto; font-size:18px; line-height:1; width:32px; height:32px; }
+  .settings { flex:1; min-height:0; display:grid; grid-template-columns:150px minmax(0,1fr); gap:30px; padding:10px 22px 0; }
+  .setbody { overflow-y:auto; min-height:0; padding:6px 4px 44px 0; -webkit-overflow-scrolling:touch; }
+  .setnav { display:flex; flex-direction:column; gap:2px; align-self:start; padding-top:6px; }
   .setnav button { text-align:left; border:0; background:transparent; color:var(--mut); font:inherit; font-size:13px; padding:7px 10px; border-radius:8px; cursor:pointer; white-space:nowrap; }
   .setnav button:hover { background:var(--hover); color:var(--fg); }
   .setnav button.active { background:var(--sel); color:var(--fg); font-weight:600; }
@@ -520,8 +519,10 @@
   th, td { border-bottom:1px solid color-mix(in srgb, var(--line) 55%, transparent); }
   @media (max-width:820px) {
     header { height:44px; padding:0 10px; }
-    .settings { grid-template-columns:minmax(0,1fr); gap:14px; padding:14px 16px 48px; }
-    .setnav { flex-direction:row; overflow-x:auto; position:static; scrollbar-width:none; }
+    .set-back { padding:0; }
+    .set-modal { width:100vw; height:100dvh; border-radius:0; border:0; }
+    .settings { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); gap:8px; padding:6px 16px 0; }
+    .setnav { flex-direction:row; overflow-x:auto; scrollbar-width:none; }
     .setnav::-webkit-scrollbar { display:none; }
     #set-diag .diag { height:auto; }
     .agentbar .astate { max-width:34vw; }
@@ -540,13 +541,11 @@
 <body>
 <div id="notices" role="status"></div>
 <header>
-  <h1 aria-label="agent-bridge" title="agent-bridge"><svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 21h22M6 17q10-17 20 0M10 13v8m12-8v8m-6-12v12"/></svg></h1>
-  <nav>
-    <button data-tab="debug" class="active">对话</button>
-    <button data-tab="settings">设置</button>
-  </nav>
+  <button id="logoBtn" title="agent-bridge · 返回会话概览" aria-label="返回会话概览"><svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 21h22M6 17q10-17 20 0M10 13v8m12-8v8m-6-12v12"/></svg></button>
+  <div class="headnodes" id="nodeTabs" role="tablist" aria-label="节点"></div>
   <div class="tools">
     <button id="statusBtn" title="连接状态" aria-haspopup="menu" aria-expanded="false"><span class="dot" id="hdot"></span><span id="runtime">连接中</span><span id="verDot" hidden title="有新版本"></span></button>
+    <button class="icon" id="settingsBtn" title="设置（Ctrl+,）" aria-label="设置" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></button>
     <div id="sysMenu" role="menu" hidden>
       <button class="mi" id="ver" role="menuitem" title="版本"><span class="ring"></span><span class="vtxt">v?</span><span class="mi-hint" id="verHint">检查更新</span></button>
       <button class="mi" id="menuDiag" role="menuitem">诊断<span class="mi-hint">relay · 标签页 · 日志</span></button>
@@ -562,7 +561,49 @@
 
 <main>
 
-  <section class="tab" id="tab-settings">
+
+  <section class="tab active" id="tab-debug">
+    <div class="debug">
+      <div id="sideResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整会话列表宽度（双击恢复默认）" tabindex="0" title="拖拽调整宽度，双击恢复默认"></div>
+      <div class="col list">
+        <label class="listsearch"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="taskSearch" type="search" placeholder="搜索会话或站点" autocomplete="off" aria-label="搜索会话或站点"></label>
+        <div class="body" id="taskList"></div>
+        <div class="listfoot"><span class="hint" id="tasksAt"></span></div>
+      </div>
+      <div class="col tx home">
+        <div class="chattabs" id="chatTabs" role="tablist" aria-label="打开的会话" hidden></div>
+        <div class="hd">
+          <button class="icon" id="toggleList" title="隐藏会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+          <button class="icon" id="backToList" title="返回会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg></button>
+          <button class="icon" id="goHome" title="返回会话概览"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9H3zM9 20v-7h6v7"/></svg></button>
+          <b id="taskTitle">会话概览</b>
+          <span class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><button id="stopBtn" type="button" hidden title="停止当前回复">■ 停止</button></span>
+        </div>
+        <div class="overview">
+          <div class="launch">
+            <h2>继续对话</h2>
+            <div id="quick"><div class="hint">正在读取会话…</div></div>
+          </div>
+        </div>
+        <div class="body" id="conv"></div>
+        <button id="toBottom" type="button" title="回到底部">↓ 回到底部<span class="nb" hidden></span></button>
+        <div class="pending" id="pending"></div>
+        <div class="ft">
+          <div class="composer">
+            <button class="cbtn" id="attachBtn" title="添加附件（随下一条消息发送）" aria-label="Attach file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+            <textarea id="outText" rows="1" placeholder="输入消息…" aria-label="输入消息"></textarea>
+            <button class="cbtn send" id="sendBtn" title="发送（Enter；Shift+Enter 换行）" aria-label="Send" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
+            <input type="file" id="fileInput" multiple hidden>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="settingsBack" class="set-back" hidden>
+  <div class="set-modal" role="dialog" aria-modal="true" aria-label="设置">
+    <div class="set-head"><b>设置</b><button class="icon" id="settingsClose" title="关闭（Esc）" aria-label="关闭设置">×</button></div>
    <div class="settings">
     <div class="setnav" role="navigation" aria-label="设置分区">
       <button data-set="set-driver" class="active">驱动与连接</button>
@@ -618,47 +659,9 @@
     </div>
     </div>
    </div>
-  </section>
+  </div>
+</div>
 
-  <section class="tab active" id="tab-debug">
-    <div class="debug">
-      <div id="sideResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整会话列表宽度（双击恢复默认）" tabindex="0" title="拖拽调整宽度，双击恢复默认"></div>
-      <div class="col list">
-        <div class="listhead nodes" id="nodeTabs" role="tablist" aria-label="节点"></div>
-        <label class="listsearch"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="taskSearch" type="search" placeholder="搜索会话或站点" autocomplete="off" aria-label="搜索会话或站点"></label>
-        <div class="body" id="taskList"></div>
-        <div class="listfoot"><span class="hint" id="tasksAt"></span></div>
-      </div>
-      <div class="col tx home">
-        <div class="chattabs" id="chatTabs" role="tablist" aria-label="钉选的会话" hidden></div>
-        <div class="hd">
-          <button class="icon" id="toggleList" title="隐藏会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
-          <button class="icon" id="backToList" title="返回会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg></button>
-          <button class="icon" id="goHome" title="返回会话概览"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9H3zM9 20v-7h6v7"/></svg></button>
-          <b id="taskTitle">会话概览</b>
-          <span class="agentbar" id="agentBar" aria-live="polite"><span class="adot offline"></span><span class="astate">状态读取中…</span><span class="adur"></span><button id="stopBtn" type="button" hidden title="停止当前回复">■ 停止</button></span>
-        </div>
-        <div class="overview">
-          <div class="launch">
-            <h2>继续对话</h2>
-            <div id="quick"><div class="hint">正在读取会话…</div></div>
-          </div>
-        </div>
-        <div class="body" id="conv"></div>
-        <button id="toBottom" type="button" title="回到底部">↓ 回到底部<span class="nb" hidden></span></button>
-        <div class="pending" id="pending"></div>
-        <div class="ft">
-          <div class="composer">
-            <button class="cbtn" id="attachBtn" title="添加附件（随下一条消息发送）" aria-label="Attach file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
-            <textarea id="outText" rows="1" placeholder="输入消息…" aria-label="输入消息"></textarea>
-            <button class="cbtn send" id="sendBtn" title="发送（Enter；Shift+Enter 换行）" aria-label="Send" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
-            <input type="file" id="fileInput" multiple hidden>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-</main>
 
 <script>
 (() => {
@@ -666,6 +669,7 @@
   const LS = { token: 'agent_bridge_token', theme: 'agent_bridge_theme', chats: 'agent_bridge_chats', chat: 'agent_bridge_chat', log: 'agent_bridge_log', collapse: 'agent_bridge_collapse' };
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let TOKEN = localStorage.getItem(LS.token) || '';
+  const wantSettings = (location.hash.match(/settings=([\w-]+)/) || [])[1] || (location.hash === '#settings' ? 'set-driver' : '');
   const m = location.hash.match(/token=([^&]+)/); if (m) { TOKEN = decodeURIComponent(m[1]); localStorage.setItem(LS.token, TOKEN); history.replaceState(null, '', location.pathname); }
   // No token (or an invalid one) => refuse outright. No prompt, no retry.
   let DENIED = false;
@@ -748,22 +752,42 @@
   const stick = (el) => { if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) el.scrollTop = el.scrollHeight; };
   const ago = (s) => s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h ' + Math.round((s % 3600) / 60) + 'm';
 
-  // ---- top-level: 对话 / 设置. Settings is one scroll page with a quiet sub-nav; sections stay
-  // reachable by anchor so deep links (node "+", status menu) land on the right one. ----
-  const tabs = document.querySelectorAll('nav button');
-  function showTab(name, anchor) {
-    tabs.forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
-    document.querySelectorAll('section.tab').forEach((sec) => sec.classList.toggle('active', sec.id === 'tab-' + name));
-    if (name === 'settings') {
-      loadConfig(); loadPeers();
-      if (anchor) requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({ block: 'start' }));
+  // ---- settings modal (gear / Ctrl+,): conversation is the only page; settings overlay it
+  // (muse-style) so closing returns to the exact chat + draft. Sections deep-link by anchor id. ----
+  let settingsOpen = false;
+  function openSettings(anchor) {
+    const back = $('#settingsBack');
+    if (!settingsOpen) { settingsOpen = true; back.hidden = false; loadConfig(); loadPeers(); }
+    if (anchor) {
+      document.querySelectorAll('.setnav button').forEach((x) => x.classList.toggle('active', x.dataset.set === anchor));
+      requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({ block: 'start' }));
     }
+    ($('#settingsClose')).focus();
   }
-  tabs.forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+  function closeSettings() {
+    if (!settingsOpen) return;
+    settingsOpen = false; $('#settingsBack').hidden = true;
+    $('#settingsBtn').focus();
+  }
+  $('#settingsBtn').onclick = () => openSettings();
+  $('#settingsClose').onclick = closeSettings;
+  $('#settingsBack').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeSettings(); });
+  $('#settingsBack').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeSettings(); return; }
+    if (e.key !== 'Tab') return;
+    // simple focus trap: keep Tab inside the modal
+    const els = [...e.currentTarget.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!els.length) return;
+    const first = els[0], last = els[els.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
   document.querySelectorAll('.setnav button').forEach((b) => b.onclick = () => {
     document.querySelectorAll('.setnav button').forEach((x) => x.classList.toggle('active', x === b));
     document.getElementById(b.dataset.set)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
+  if (wantSettings) openSettings(wantSettings);
   // Status dot menu: version/update, diagnostics, notify, theme, long-message collapse — everything
   // that used to crowd the header lives here; the dot alone stays visible (red + text when broken).
   { const btn = $('#statusBtn'), menu = $('#sysMenu');
@@ -771,7 +795,7 @@
     btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', String(!menu.hidden)); };
     document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) close(); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { close(); btn.focus(); } });
-    $('#menuDiag').onclick = () => { close(); showTab('settings', 'set-diag'); };
+    $('#menuDiag').onclick = () => { close(); openSettings('set-diag'); };
     menu.addEventListener('click', (e) => { if (e.target.closest('#ver')) close(); });
   }
 
@@ -812,7 +836,7 @@
       if (offline) el.title += '（离线' + (r?.error ? '：' + r.error : '') + '）';
       bar.appendChild(el);
     }
-    const add = document.createElement('button'); add.className = 'ntab addnode'; add.title = '接入其他 bridge'; add.setAttribute('aria-label', '接入其他 bridge'); add.innerHTML = '<span class="nico">' + ICON_ADD + '</span>'; add.onclick = () => showTab('settings', 'set-peers'); bar.appendChild(add);
+    const add = document.createElement('button'); add.className = 'ntab addnode'; add.title = '接入其他 bridge'; add.setAttribute('aria-label', '接入其他 bridge'); add.innerHTML = '<span class="nico">' + ICON_ADD + '</span>'; add.onclick = () => openSettings('set-peers'); bar.appendChild(add);
   }
   let lastCurrentKey = '';
   const currentName = (site) => { const c = status?.current?.[site]; return c && c.name ? c.name : ''; };
@@ -929,26 +953,52 @@
     } catch (e) { toast('停止失败：' + e.message, 'error'); b.disabled = false; b.textContent = '■ 停止'; }
   };
 
-  // ---- pinned chat tabs (view tabs) ----
+  // ---- chat tabs (view tabs, browser-style) ----
+  // Opening a chat puts it in the tab bar automatically (no pin-first step — that was undiscoverable).
   // One live page per site, so tabs are views: the active tab is `selected` and drives the page via
-  // selectTask; inactive tabs show their cached transcript + status and never navigate the page.
+  // selectTask; inactive tabs show cached transcript + status and never navigate the page.
+  // Pin (📌 in the list / on the tab) only protects a tab from LRU eviction past TAB_MAX.
+  // Legacy storage (agent_bridge_tabs from the pin-only era) migrates: old entries count as pinned.
   const TAB_MAX = 8;
   const tabKeyOf = (t) => t.site + '\n' + t.name;
-  let pinnedTabs = (() => { try { const v = JSON.parse(localStorage.getItem('agent_bridge_tabs') || '[]'); return Array.isArray(v) ? v.filter((t) => t && t.site && t.name).slice(0, TAB_MAX) : []; } catch { return []; } })();
+  let pinnedTabs = (() => { try { const v = JSON.parse(localStorage.getItem('agent_bridge_tabs') || '[]'); return Array.isArray(v) ? v.filter((t) => t && t.site && t.name).slice(0, TAB_MAX).map((t) => ({ site: t.site, name: t.name, url: t.url || '', pinned: t.pinned !== false, usedAt: t.usedAt || 0 })) : []; } catch { return []; } })();
   const tabUnread = new Set(); // tabKeys with a reply finished while the tab was inactive
   const saveTabs = () => localStorage.setItem('agent_bridge_tabs', JSON.stringify(pinnedTabs));
-  const isPinned = (t) => pinnedTabs.some((x) => tabKeyOf(x) === tabKeyOf(t));
+  const isPinned = (t) => pinnedTabs.some((x) => tabKeyOf(x) === tabKeyOf(t) && x.pinned);
+  // Make room for one more tab: evict the least-recently-used unpinned tab (never the selected one).
+  // Returns false when every tab is pinned/selected — the chat still opens, just without a tab.
+  function evictTab() {
+    const cand = pinnedTabs.filter((x) => !x.pinned && !(selected && tabKeyOf(x) === tabKeyOf(selected)))
+      .sort((a, b) => (a.usedAt || 0) - (b.usedAt || 0))[0];
+    if (!cand) return false;
+    pinnedTabs = pinnedTabs.filter((x) => x !== cand); tabUnread.delete(tabKeyOf(cand));
+    return true;
+  }
+  function ensureTab(t) {
+    const ex = pinnedTabs.find((x) => tabKeyOf(x) === tabKeyOf(t));
+    if (ex) { ex.usedAt = Date.now(); if (t.url) ex.url = t.url; saveTabs(); return ex; }
+    if (pinnedTabs.length >= TAB_MAX && !evictTab()) { toast('tab 已满（' + TAB_MAX + ' 个且都已钉住），先关掉或取消钉住一个', 'error'); return null; }
+    const tab = { site: t.site, name: t.name, url: t.url || '', pinned: false, usedAt: Date.now() };
+    pinnedTabs.push(tab); saveTabs(); return tab;
+  }
   function togglePin(t) {
-    if (isPinned(t)) { pinnedTabs = pinnedTabs.filter((x) => tabKeyOf(x) !== tabKeyOf(t)); tabUnread.delete(tabKeyOf(t)); }
-    else {
-      if (pinnedTabs.length >= TAB_MAX) { toast('最多钉选 ' + TAB_MAX + ' 个会话，先关掉一个 tab', 'error'); return; }
-      pinnedTabs.push({ site: t.site, name: t.name, url: t.url || '' });
-    }
+    const ex = pinnedTabs.find((x) => tabKeyOf(x) === tabKeyOf(t));
+    if (ex) ex.pinned = !ex.pinned;
+    else { const tab = ensureTab(t); if (!tab) return; tab.pinned = true; }
     saveTabs(); renderChatTabs(); renderTasks();
   }
   function closeTab(t) {
-    pinnedTabs = pinnedTabs.filter((x) => tabKeyOf(x) !== tabKeyOf(t));
-    tabUnread.delete(tabKeyOf(t)); saveTabs(); renderChatTabs(); renderTasks();
+    const i = pinnedTabs.findIndex((x) => tabKeyOf(x) === tabKeyOf(t));
+    if (i < 0) return;
+    const wasSelected = !!selected && tabKeyOf(selected) === tabKeyOf(t);
+    pinnedTabs.splice(i, 1);
+    tabUnread.delete(tabKeyOf(t)); saveTabs();
+    if (wasSelected) {
+      const next = pinnedTabs[i] || pinnedTabs[i - 1];
+      if (next) { openPinned(next); return; }
+      showOverview(); return;
+    }
+    renderChatTabs(); renderTasks();
   }
   function renderChatTabs() {
     const bar = $('#chatTabs'); if (!bar) return;
@@ -963,11 +1013,11 @@
       const live = currentName(t.site) === t.name;
       const ag = live ? agentStateOf(t.site) : { kind: 'offline', label: '页面当前显示该站点的其他会话' };
       const el = document.createElement('div');
-      el.className = 'ctab' + (active ? ' active' : ''); el.role = 'tab'; el.setAttribute('aria-selected', String(active));
+      el.className = 'ctab' + (active ? ' active' : '') + (t.pinned ? ' pinned' : ''); el.role = 'tab'; el.setAttribute('aria-selected', String(active));
       el.title = t.name + ' · ' + siteName(t.site) + ' · ' + ag.label + (tabUnread.has(tabKeyOf(t)) ? ' · 有新回复' : '');
       el.innerHTML = '<span class="adot ' + ag.kind + '"></span><span class="cn">' + esc(t.name) + '</span><span class="cs">' + esc(siteName(t.site)) + '</span>' +
         (tabUnread.has(tabKeyOf(t)) && !active ? '<span class="unread" aria-label="有新回复"></span>' : '');
-      const cx = document.createElement('button'); cx.className = 'cx'; cx.textContent = '×'; cx.title = '关闭 tab（取消钉选）'; cx.setAttribute('aria-label', '关闭 tab ' + t.name);
+      const cx = document.createElement('button'); cx.className = 'cx'; cx.textContent = '×'; cx.title = '关闭 tab'; cx.setAttribute('aria-label', '关闭 tab ' + t.name);
       cx.onclick = (ev) => { ev.stopPropagation(); closeTab(t); };
       el.appendChild(cx);
       el.onclick = () => { if (!active) openPinned(t); };
@@ -1108,7 +1158,7 @@
         d.tabIndex = 0;
         d.onkeydown = (e) => { if (e.target === d && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); d.click(); } };
         { const pin = document.createElement('button'); const pinned = isPinned({ site, name: task.name });
-          pin.className = 'pin' + (pinned ? ' pinned' : ''); pin.title = pinned ? '取消钉选 tab' : '钉选为 tab';
+          pin.className = 'pin' + (pinned ? ' pinned' : ''); pin.title = pinned ? '取消钉住（tab 满时可被自动关闭）' : '钉住 tab（tab 满时不被自动关闭）';
           pin.setAttribute('aria-label', pin.title); pin.setAttribute('aria-pressed', String(pinned));
           pin.innerHTML = '<svg viewBox="0 0 24 24" fill="' + (pinned ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 3h6l1 7 3 3H5l3-3z"/></svg>';
           pin.onclick = (ev) => { ev.stopPropagation(); togglePin({ site, name: task.name, url: task.url }); };
@@ -1553,11 +1603,12 @@
     renderTasks();
   }
   $('#goHome').onclick = showOverview;
+  $('#logoBtn').onclick = showOverview;
   async function selectTask(t) {
     restoreTask = null;
     if (selected && (selected.site !== t.site || selected.name !== t.name)) markSeen();
     $('.col.tx').classList.remove('home');
-    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); tabUnread.delete(tabKeyOf(t)); { const pt = pinnedTabs.find((x) => tabKeyOf(x) === tabKeyOf(t)); if (pt && t.url && pt.url !== t.url) { pt.url = t.url; saveTabs(); } } renderAgentBar(); renderChatTabs(); renderTasks();
+    selected = t; localStorage.setItem(lastChatKey(nodeOf(t.site) ? nodeOf(t.site) : 'local'), JSON.stringify(t)); if (!nodeOf(t.site)) localStorage.setItem(LS.chat, JSON.stringify(t)); document.body.classList.add('show-tx'); tabUnread.delete(tabKeyOf(t)); ensureTab(t); renderAgentBar(); renderChatTabs(); renderTasks();
     const c = cacheGet(t); tx = { messages: c?.messages || [], hasMoreOlder: c?.hasMoreOlder ?? true, showing: true, url: c?.url || '', loading: false, stick: true, opening: true, unreadAfter: seenMap[chatKeyOf(t)] || '', below: 0 };
     renderTx();
     const me = selected, myTx = tx;
@@ -1713,7 +1764,6 @@
     // Cross-node tab: point the left column at that node too, without setNodeSel's restore dance.
     const node = nodeOf(t.site) || 'local';
     if (node !== nodeSel) { nodeSel = node; localStorage.setItem('agent_bridge_node', node); }
-    document.querySelector('nav button[data-tab="debug"]').click();
     void selectTask({ site: t.site, name: t.name, url: t.url });
   }
   let paletteEl = null;
@@ -1749,6 +1799,8 @@
     paint(); input.focus();
   }
   document.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key === ',') { ev.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
+    if (settingsOpen) return; // modal owns the keyboard (Esc/Tab handled on the backdrop)
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'k') { ev.preventDefault(); paletteEl ? closePalette() : openPalette(); return; }
     // Ctrl+1..8 is reserved for browser-tab switching in Chrome/Edge and may never reach the page; Alt+1..8 is the reliable twin.
     if ((ev.ctrlKey || ev.altKey) && !ev.metaKey && /^Digit[1-8]$/.test(ev.code)) {
@@ -1768,7 +1820,7 @@
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadStatus(); if (selected) readTx(); } });
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
-    if (!selected || !document.querySelector('#tab-debug.active')) return;
+    if (!selected) return;
     // A remote site costs a round trip to the peer hub on every poll, so idle remote polls stay slower.
     // Adaptive: a reply being awaited or the page generating -> 1.5 s; otherwise idle pages need far fewer
     // polls (local 5 s, remote 8 s — each remote one is a round trip through the peer hub too). Reads are
@@ -2149,11 +2201,11 @@
     if (!up) { $('#cfgmsg').textContent = 'hub 90 秒内未恢复：若 hub 是手动 --hub 前台跑的（无 supervisor），需手动重新启动；否则看安装目录 logs。'; return; }
     if (portChanged) {
       $('#cfgmsg').textContent = 'hub 已在新端口 ' + newPort + ' 恢复，正在跳转…';
-      location.href = location.protocol + '//' + location.hostname + ':' + newPort + '/' + location.hash;
+      location.href = location.protocol + '//' + location.hostname + ':' + newPort + '/#settings=set-driver&token=' + encodeURIComponent(TOKEN);
       return;
     }
     $('#cfgmsg').textContent = 'hub 已重启。';
-    loadConfig(); loadStatus();
+    loadConfig(); loadPeers(); loadStatus();
   }
   $('#saveBtn').onclick = () => save();
   $('#saveRestartBtn').onclick = async () => { if (!confirm('保存配置并重启 hub？进行中的回复会中断，约 10 秒后恢复。')) return; if (await save()) restartHub(); };
