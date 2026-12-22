@@ -482,7 +482,15 @@
   .chattabs { padding-top:2px; }
   .ctab { border:0; background:transparent; border-radius:8px; padding:5px 6px 5px 10px; }
   .ctab.active { background:var(--sel); box-shadow:none; }
-  .ctab.pinned .cn::before { content:'📌'; font-size:9px; margin-right:4px; vertical-align:1px; }
+  .ctab.active .cn { font-weight:600; }
+  .ctab .provider { width:15px; height:15px; border-radius:4px; font-size:9.5px; }
+  .ctab .provider.muse { color:#7c5cd6; background:color-mix(in srgb,#7c5cd6 14%,var(--panel)); }
+  .ctab .provider.hark { color:#0e8a7b; background:color-mix(in srgb,#0e8a7b 14%,var(--panel)); }
+  .ctab .adot.unread { background:var(--acc); border:0; width:8px; height:8px; box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 30%,transparent); }
+  .ctab .pinmark { flex:0 0 auto; width:11px; height:11px; color:var(--mut); }
+  .ctab .cx { opacity:0; }
+  .ctab:hover .cx, .ctab.active .cx, .ctab:focus-within .cx { opacity:1; }
+  @media (max-width:820px) { .ctab .cx { opacity:1; } .ctab .cs { display:none; } }
   /* overview: quiet list, no decoration */
   .launch { width:min(560px,100%); padding-bottom:10vh; }
   .launch h2 { text-align:left; font-size:17px; font-weight:600; margin:0 0 14px; }
@@ -545,7 +553,7 @@
   <div class="headnodes" id="nodeTabs" role="tablist" aria-label="节点"></div>
   <div class="tools">
     <button id="statusBtn" title="连接状态" aria-haspopup="menu" aria-expanded="false"><span class="dot" id="hdot"></span><span id="runtime">连接中</span><span id="verDot" hidden title="有新版本"></span></button>
-    <button class="icon" id="settingsBtn" title="设置（Ctrl+,）" aria-label="设置" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></button>
+    <button class="icon" id="settingsBtn" title="设置（Ctrl+,）" aria-label="设置" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg></button>
     <div id="sysMenu" role="menu" hidden>
       <button class="mi" id="ver" role="menuitem" title="版本"><span class="ring"></span><span class="vtxt">v?</span><span class="mi-hint" id="verHint">检查更新</span></button>
       <button class="mi" id="menuDiag" role="menuitem">诊断<span class="mi-hint">relay · 标签页 · 日志</span></button>
@@ -1015,8 +1023,18 @@
       const el = document.createElement('div');
       el.className = 'ctab' + (active ? ' active' : '') + (t.pinned ? ' pinned' : ''); el.role = 'tab'; el.setAttribute('aria-selected', String(active));
       el.title = t.name + ' · ' + siteName(t.site) + ' · ' + ag.label + (tabUnread.has(tabKeyOf(t)) ? ' · 有新回复' : '');
-      el.innerHTML = '<span class="adot ' + ag.kind + '"></span><span class="cn">' + esc(t.name) + '</span><span class="cs">' + esc(siteName(t.site)) + '</span>' +
-        (tabUnread.has(tabKeyOf(t)) && !active ? '<span class="unread" aria-label="有新回复"></span>' : '');
+      // One visual channel per dimension: selection = fill + weight, run state = dot shape/animation,
+      // site = M/H badge, node/browser text only when it disambiguates (remote tab, or another tab
+      // shares family+node with a different browser/profile). Name gets the remaining width.
+      const sp = splitSite(t.site);
+      const ambig = pinnedTabs.some((x) => x !== t && familyOf(x.site) === sp.family && nodeOf(x.site) === sp.node && splitSite(x.site).browser !== sp.browser);
+      const ctx = sp.node ? peerName(sp.node) : (ambig && sp.browser ? browserName(sp.browser) : '');
+      const unread = tabUnread.has(tabKeyOf(t)) && !active;
+      const pinSvg = '<svg class="pinmark" viewBox="0 0 24 24" fill="currentColor" aria-label="已钉住"><path d="M14 3l7 7-3 1-4 4v5l-2 2v-7H6l-3-3 7-7V3h4z" transform="rotate(45 12 12)"/></svg>';
+      const dot = t.pinned && (ag.kind === 'idle' || ag.kind === 'offline') && !unread ? pinSvg
+        : '<span class="adot ' + ag.kind + (unread ? ' unread' : '') + '"></span>';
+      el.innerHTML = dot + '<span class="provider ' + esc(sp.family) + '" aria-hidden="true">' + esc((sp.family[0] || '?').toUpperCase()) + '</span>' +
+        '<span class="cn">' + esc(t.name) + '</span>' + (ctx ? '<span class="cs">' + esc(ctx) + '</span>' : '');
       const cx = document.createElement('button'); cx.className = 'cx'; cx.textContent = '×'; cx.title = '关闭 tab'; cx.setAttribute('aria-label', '关闭 tab ' + t.name);
       cx.onclick = (ev) => { ev.stopPropagation(); closeTab(t); };
       el.appendChild(cx);
