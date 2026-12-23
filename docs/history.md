@@ -287,7 +287,7 @@ c（被控）──生成访问链接（标签 a）──▶ a 粘贴添加 ─�
 
 ## CDP 驱动（driver: cdp，cdp-driver 分支）
 
-> **已移除（v0.3.65）**：实机验证发现两条硬伤——① `--remote-debugging-port` 无鉴权，本机任何进程都能操控该浏览器；② 在用微软账号登录的 Windows 上，Edge 会把任何新建 profile **隐式签入**同一账号并自动开同步（策略 `ImplicitSignInEnabled`，用户 pref 挡不住），密码/自动填充随之下到这个裸露的 profile。站点登录态迁移本身可行（Helium → 专用 profile 复制 Cookies/LocalStorage + `os_crypt` key 即可），但上述两点不满足需求，整条链路删除，恒走 Browse relay + 扩展。`driver:`/`cdp:` 段残留时启动会警告。替代方案评估见「专用扩展 + WebSocket」一节（待写）。以下为历史记录。
+> **已移除（v0.3.65）**：实机验证发现两条硬伤——① `--remote-debugging-port` 无鉴权，本机任何进程都能操控该浏览器；② 在用微软账号登录的 Windows 上，Edge 会把任何新建 profile **隐式签入**同一账号并自动开同步（策略 `ImplicitSignInEnabled`，用户 pref 挡不住），密码/自动填充随之下到这个裸露的 profile。站点登录态迁移本身可行（Helium → 专用 profile 复制 Cookies/LocalStorage + `os_crypt` key 即可），但上述两点不满足需求，整条链路删除，恒走 Browse relay + 扩展。`driver:`/`cdp:` 段残留时启动会警告。替代方案评估见 [extension-driver.md](extension-driver.md)。以下为历史记录。
 
 与 Browse 驱动并存的第二条链路：hub 直连专用 Edge profile 的 `--remote-debugging-port`（独立 `--user-data-dir`，窗口可见/可最小化），省掉 Browse relay 进程与扩展。裸 CDP（不用 Playwright、不加 `--enable-automation`，`navigator.webdriver` 不置位）；WebSocket 客户端为手写最小 RFC 6455（仅 ws://127.0.0.1，零新依赖，CI `--locked` 不受影响）。上层经 `driver.rs` 的 `Driver` enum 抽象，page adapter JS 不变；snapshot 由 Accessibility.getFullAXTree 转成与 relay 相同的 outline 文本格式，ref 映射到 backendDOMNodeId。config：`driver: browse|cdp`（默认 browse）+ `cdp:` 段（port/profileDir/exePath/autoLaunch/startMinimized）。把现有 Edge User Data 复制到 profileDir 可免重登。实机验证待做：Edge CDP 连接、upload、snapshot 格式、浏览器拉起。
 
