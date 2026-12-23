@@ -178,7 +178,7 @@ async fn run() -> Result<()> {
             }
         }));
     }
-    // Federation: this node's id and the peers it is paired with (root/.runtime/node.id, peers.json).
+    // Federation: this node's id (root/.runtime/node.id); remotes/access keys live in config.yaml.
     let fed = federate::Federate::load(&root)?;
     // Directed remote access lives in config.yaml (remotes + remoteAccess.keys), not .runtime.
     fed.init_remote(&cfg, cfg_path.clone());

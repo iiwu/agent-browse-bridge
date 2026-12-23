@@ -1,11 +1,10 @@
 //! Federation: this hub drives sites on other hubs (and, when it has issued access keys, is driven by them).
 //!
-//! Two trust models coexist. Directed remote access (v0.3.59, the default path): the controlled node issues
-//! a per-controller key as a link (`http://host:port/#remote=<key>&node=<id>`); the controller pastes the
-//! link once and stores addr+key in config.yaml `remotes`. Direction is one-way — holding a node's key
-//! grants nothing back. Legacy PIN pairing (symmetric, both sides hold a pair token in .runtime/peers.json)
-//! is kept for compatibility; routing treats both the same, with a remote entry winning over a legacy
-//! peer for the same node id.
+//! One trust model: directed remote access. The controlled node issues a per-controller key as a link
+//! (`http://host:port/#remote=<key>&node=<id>`); the controller pastes the link once and stores addr+key
+//! in config.yaml `remotes`. Direction is one-way — holding a node's key grants nothing back. (The old
+//! symmetric PIN pairing was removed in v0.3.61: `.runtime/peers.json` is no longer read, so nodes that
+//! only ever PIN-paired must re-add each other by access link.)
 //!
 //! Site keys grow a node suffix: `muse@helium` here, `muse@helium@<nodeId>` on the peer. `family_of`/`browser_of`
 //! read only the first `@`, so the local key is unchanged; `node_of` reads the last one.
@@ -18,64 +17,15 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-pub const PIN_TTL: Duration = Duration::from_secs(300);
-pub const PIN_MAX_TRIES: u32 = 3;
-
-/// A peer we are paired with. Persisted in .runtime/peers.json so a restart keeps the pairing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Peer {
-    pub node: String,
-    pub name: String,
-    /// `host:port` of the peer's hub (as the user typed it when pairing).
-    pub addr: String,
-    /// Shared secret: both sides present it as a bearer on every federated call.
-    pub token: String,
-    pub paired_at: i64,
-    #[serde(default)]
-    pub last_seen: Option<i64>,
-    /// "remote" (directed access link, config.yaml) or "pair" (legacy PIN pairing, peers.json).
-    /// Not persisted for legacy peers; remote entries are synthesised from config each start.
-    #[serde(default = "default_source", skip_serializing)]
-    pub source: String,
-}
-fn default_source() -> String { "pair".into() }
-
-/// A PIN this node has issued and is waiting for the peer to type in (the peer initiated by giving us its addr).
-#[derive(Debug, Clone)]
-pub struct PendingPin {
-    pub pin: String,
-    pub peer_addr: String,
-    pub peer_name: String,
-    pub created: Instant,
-    pub tries: u32,
-}
-
-/// A pairing request this node made to a peer: we are waiting for the user to type the PIN the peer shows.
-#[derive(Debug, Clone)]
-pub struct Outgoing {
-    pub addr: String,
-    pub created: Instant,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct PeersFile {
-    #[serde(default)]
-    peers: Vec<Peer>,
-}
+use std::time::Duration;
 
 pub struct Federate {
     pub node: Mutex<NodeInfo>,
-    peers: Mutex<HashMap<String, Peer>>,
     /// Directed remotes this hub controls (config.yaml `remotes`).
     remotes: Mutex<Vec<RemoteNodeCfg>>,
     /// Access keys this hub issued to its controllers (config.yaml `remoteAccess.keys`).
     access_keys: Mutex<Vec<RemoteKeyCfg>>,
     cfg_path: Mutex<Option<PathBuf>>,
-    pending: Mutex<HashMap<String, PendingPin>>, // key: peer addr
-    outgoing: Mutex<HashMap<String, Outgoing>>,   // key: peer addr
-    path: PathBuf,
     http: reqwest::Client,
 }
 
@@ -94,25 +44,19 @@ fn rand_hex(n: usize) -> String {
 fn now_ms() -> i64 { chrono::Local::now().timestamp_millis() }
 
 impl Federate {
-    /// Load (or create) the node id and the peers file under `<root>/.runtime/`.
+    /// Load (or create) the node id under `<root>/.runtime/`. (A legacy `peers.json` there is
+    /// left untouched but no longer read — PIN pairing was removed in v0.3.61.)
     pub fn load(root: &std::path::Path) -> Result<Arc<Self>> {
         let dir = root.join(".runtime");
         std::fs::create_dir_all(&dir)?;
         let id_path = dir.join("node.id");
         let id = match std::fs::read_to_string(&id_path) { Ok(s) if s.trim().len() >= 8 => s.trim().to_string(), _ => { let id = rand_hex(8); std::fs::write(&id_path, &id)?; id } };
         let name = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "node".into());
-        let path = dir.join("peers.json");
-        let peers: Vec<Peer> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<PeersFile>(&b).ok()).map(|f| f.peers).unwrap_or_default();
-        let m = peers.into_iter().map(|p| (p.node.clone(), p)).collect();
         Ok(Arc::new(Federate {
             node: Mutex::new(NodeInfo { id, name }),
-            peers: Mutex::new(m),
             remotes: Mutex::new(Vec::new()),
             access_keys: Mutex::new(Vec::new()),
             cfg_path: Mutex::new(None),
-            pending: Mutex::new(HashMap::new()),
-            outgoing: Mutex::new(HashMap::new()),
-            path,
             http: reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(20)).build()?,
         }))
     }
@@ -123,33 +67,15 @@ impl Federate {
     /// Always two `@` on the wire so peers can tell node from browser: `muse` -> `muse@@node`, `muse@helium` -> `muse@helium@node`.
     pub fn qualify(site: &str, node: &str) -> String { if site.contains('@') { format!("{site}@{node}") } else { format!("{site}@@{node}") } }
 
-    fn save(&self, peers: &HashMap<String, Peer>) {
-        let f = PeersFile { peers: peers.values().cloned().collect() };
-        let _ = std::fs::write(&self.path, serde_json::to_vec_pretty(&f).unwrap_or_default());
-    }
-
-    /// Every node this hub can drive, unified for routing/status/events: directed remotes first,
-    /// then legacy paired peers — a node present in both appears once, as the remote (the legacy
-    /// entry is shadowed, not deleted, so removing the remote revives it).
-    pub fn peers(&self) -> Vec<Peer> {
-        let mut v: Vec<Peer> = self.remotes.lock().iter().map(|r| Peer {
-            node: r.node.clone(), name: r.name.clone(), addr: r.addr.clone(), token: r.key.clone(),
-            paired_at: r.added_at, last_seen: r.last_seen, source: "remote".into(),
-        }).collect();
-        for p in self.peers.lock().values() {
-            if !v.iter().any(|x| x.node == p.node) { v.push(p.clone()); }
-        }
+    /// Every node this hub can drive (config.yaml `remotes`), sorted by name for routing/status/events.
+    pub fn remotes(&self) -> Vec<RemoteNodeCfg> {
+        let mut v = self.remotes.lock().clone();
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
     }
-
-    /// Legacy PIN-paired peers only (for the compatibility UI section).
-    pub fn legacy_peers(&self) -> Vec<Peer> { let mut v: Vec<_> = self.peers.lock().values().cloned().collect(); v.sort_by(|a, b| a.name.cmp(&b.name)); v }
-    pub fn remotes(&self) -> Vec<RemoteNodeCfg> { self.remotes.lock().clone() }
     pub fn access_keys(&self) -> Vec<RemoteKeyCfg> { self.access_keys.lock().clone() }
-    pub fn has_legacy_peer(&self, node: &str) -> bool { self.peers.lock().contains_key(node) }
 
-    fn peer_by_node(&self, node: &str) -> Option<Peer> { self.peers().into_iter().find(|p| p.node == node) }
+    fn remote_by_node(&self, node: &str) -> Option<RemoteNodeCfg> { self.remotes.lock().iter().find(|r| r.node == node).cloned() }
 
     /// Load directed-access state from config (startup, and after a console config save).
     pub fn init_remote(&self, cfg: &Config, cfg_path: PathBuf) {
@@ -246,105 +172,47 @@ impl Federate {
     pub fn remote_key_matches(&self, presented: &str) -> bool {
         !presented.is_empty() && self.access_keys.lock().iter().any(|k| ct_eq(&k.key, presented))
     }
-    pub fn legacy_token_matches(&self, presented: &str) -> bool {
-        !presented.is_empty() && self.peers.lock().values().any(|p| ct_eq(&p.token, presented))
-    }
-    pub fn legacy_node_for_token(&self, presented: &str) -> Option<String> {
-        if presented.is_empty() { return None; }
-        self.peers.lock().values().find(|p| ct_eq(&p.token, presented)).map(|p| p.node.clone())
-    }
-
-    /// The user on THIS node wants to add a peer: we generate a PIN and wait for the peer to present it.
-    /// Pending entries are keyed by the PIN (the peer knows the PIN, not the address our user typed for it).
-    pub fn begin_pair(&self, addr: &str) -> Result<String> {
-        let addr = normalize_addr(addr)?;
-        let mut p = self.pending.lock();
-        p.retain(|_, x| x.created.elapsed() < PIN_TTL);
-        // One pending pairing per address: re-show the same PIN if asked again within the TTL.
-        if let Some((_, x)) = p.iter().find(|(_, x)| x.peer_addr == addr) { return Ok(x.pin.clone()); }
-        let pin = format!("{:06}", rand::rngs::OsRng.next_u32() % 1_000_000);
-        p.insert(pin.clone(), PendingPin { pin: pin.clone(), peer_addr: addr, peer_name: String::new(), created: Instant::now(), tries: 0 });
-        Ok(pin)
-    }
-
-    /// A peer POSTs here with the PIN we showed: verify, register it, and tell it who we are.
-    pub fn accept(&self, pin: &str, peer_node: &NodeInfo) -> Result<(NodeInfo, String)> {
-        let mut p = self.pending.lock();
-        let Some(x) = p.get_mut(pin) else { bail!("PIN not recognised") };
-        if x.created.elapsed() > PIN_TTL { p.remove(pin); bail!("PIN expired"); }
-        if x.pin != pin {
-            x.tries += 1;
-            if x.tries >= PIN_MAX_TRIES { p.remove(pin); bail!("PIN wrong 3 times, pairing cancelled"); }
-            bail!("PIN wrong");
-        }
-        let addr = p.remove(pin).map(|x| x.peer_addr).unwrap_or_default();
-        let token = rand_hex(24);
-        let mut peers = self.peers.lock();
-        peers.insert(peer_node.id.clone(), Peer { node: peer_node.id.clone(), name: peer_node.name.clone(), addr, token: token.clone(), paired_at: now_ms(), last_seen: None, source: "pair".into() });
-        self.save(&peers);
-        Ok((self.node.lock().clone(), token))
-    }
-
-    /// Record a peer we paired with as the initiator (the peer accepted our PIN and returned its node + token).
-    pub fn complete_pair(&self, addr: &str, peer_node: &NodeInfo, token: &str) {
-        self.outgoing.lock().remove(addr);
-        let mut peers = self.peers.lock();
-        peers.insert(peer_node.id.clone(), Peer { node: peer_node.id.clone(), name: peer_node.name.clone(), addr: addr.into(), token: token.into(), paired_at: now_ms(), last_seen: None, source: "pair".into() });
-        self.save(&peers);
-    }
-
-    /// The user cancelled a PIN this node issued (keyed by PIN).
-    pub fn cancel_pair(&self, pin: &str) { self.pending.lock().remove(pin); }
-
-    /// Drop a peer by node id (the user clicked "断开").
-    pub fn unpair(&self, node: &str) -> bool {
-        let mut peers = self.peers.lock();
-        let had = peers.remove(node).is_some();
-        if had { self.save(&peers); }
-        had
-    }
 
     fn note_seen(&self, node: &str) {
-        if let Some(p) = self.peers.lock().get_mut(node) { p.last_seen = Some(now_ms()); }
         if let Some(r) = self.remotes.lock().iter_mut().find(|r| r.node == node) { r.last_seen = Some(now_ms()); }
     }
 
-    /// Call a paired peer's API with the pair token. `path` is under /api/.
+    /// Call a remote node's API with its access key. `path` is under /api/.
     pub async fn call(&self, node: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         self.call_timeout(node, method, path, body, None).await
     }
 
     /// `ask` runs a whole page round trip (minutes); everything else is a quick read.
     pub async fn call_timeout(&self, node: &str, method: &str, path: &str, body: Option<Value>, timeout: Option<Duration>) -> Result<Value> {
-        let peer = self.peer_by_node(node).ok_or_else(|| anyhow!("peer {node} not paired"))?;
+        let peer = self.remote_by_node(node).ok_or_else(|| anyhow!("remote {node} not added"))?;
         let url = format!("http://{}/api/{}", peer.addr, path);
-        let mut rb = self.http.request(reqwest::Method::from_bytes(method.as_bytes())?, &url).header("User-Agent", "agent-bridge-fed").bearer_auth(&peer.token);
+        let mut rb = self.http.request(reqwest::Method::from_bytes(method.as_bytes())?, &url).header("User-Agent", "agent-bridge-fed").bearer_auth(&peer.key);
         if let Some(b) = body { rb = rb.json(&b); }
         let mut rb = rb; if let Some(t) = timeout { rb = rb.timeout(t); }
-        let resp = rb.send().await.map_err(|e| anyhow!("peer {} unreachable: {e}", peer.name))?;
+        let resp = rb.send().await.map_err(|e| anyhow!("remote {} unreachable: {e}", peer.name))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() { bail!("peer {}: {} {}", peer.name, status, text.chars().take(300).collect::<String>()); }
         self.note_seen(node);
-        serde_json::from_str(&text).map_err(|e| anyhow!("peer {}: bad json: {e}", peer.name))
+        serde_json::from_str(&text).map_err(|e| anyhow!("remote {}: bad json: {e}", peer.name))
     }
 
-    /// GET a binary response from a paired peer (attachment download): (content-type, bytes) verbatim.
+    /// GET a binary response from a remote node (attachment download): (content-type, bytes) verbatim.
     pub async fn call_bytes(&self, node: &str, path: &str) -> Result<(String, Vec<u8>)> {
-        let peer = self.peer_by_node(node).ok_or_else(|| anyhow!("peer {node} not paired"))?;
+        let peer = self.remote_by_node(node).ok_or_else(|| anyhow!("remote {node} not added"))?;
         let url = format!("http://{}/api/{}", peer.addr, path);
-        let resp = self.http.get(&url).header("User-Agent", "agent-bridge-fed").bearer_auth(&peer.token)
-            .timeout(Duration::from_secs(180)).send().await.map_err(|e| anyhow!("peer {} unreachable: {e}", peer.name))?;
+        let resp = self.http.get(&url).header("User-Agent", "agent-bridge-fed").bearer_auth(&peer.key)
+            .timeout(Duration::from_secs(180)).send().await.map_err(|e| anyhow!("remote {} unreachable: {e}", peer.name))?;
         let status = resp.status();
         let mime = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
-        let bytes = resp.bytes().await.map_err(|e| anyhow!("peer {}: {e}", peer.name))?.to_vec();
+        let bytes = resp.bytes().await.map_err(|e| anyhow!("remote {}: {e}", peer.name))?.to_vec();
         if !status.is_success() { bail!("peer {}: {} {}", peer.name, status, String::from_utf8_lossy(&bytes).chars().take(300).collect::<String>()); }
         self.note_seen(node);
         Ok((mime, bytes))
     }
 
-    /// Reach a peer we are NOT yet paired with (pairing handshake only).
-    pub async fn call_unpaired(&self, addr: &str, method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Result<(u16, Value)> {
+    /// Reach a node we do not control yet (verifying an access link before storing it).
+    pub async fn call_probe(&self, addr: &str, method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Result<(u16, Value)> {
         let url = format!("http://{}/api/{}", normalize_addr(addr)?, path);
         let mut rb = self.http.request(reqwest::Method::from_bytes(method.as_bytes())?, &url).header("User-Agent", "agent-bridge-fed");
         if let Some(t) = token { rb = rb.bearer_auth(t); }

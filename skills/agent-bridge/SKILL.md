@@ -45,7 +45,7 @@ Hub 由 supervisor 守护、挂了会自动拉起；不在跑就告诉用户，*
 |---|---|
 | `muse` / `hark` | 本机默认浏览器的 muse.ai / hark.com |
 | `muse@<浏览器>`，如 `muse@helium-this-computer` | 本机另一个浏览器（同站多账号靠这个区分） |
-| `muse@@<nodeId>` / `muse@<浏览器>@<nodeId>` | 远程机器的站点（有向访问链接或旧 PIN 配对）：节点 id 是**后缀**；默认浏览器时中间段为空，所以是双 `@` |
+| `muse@@<nodeId>` / `muse@<浏览器>@<nodeId>` | 远程机器的站点（有向访问链接）：节点 id 是**后缀**；默认浏览器时中间段为空，所以是双 `@` |
 | `@<nodeId>` | 只是任务列表里 peer 的占位/离线条目，不是可用的 site |
 
 任务名用列表里的原名（含 muse 同名会话的 `#2` 后缀）；列表项 `{id,name,kind:main|project|side,url?}`，能带上 `url` 时优先带（定位更准）。

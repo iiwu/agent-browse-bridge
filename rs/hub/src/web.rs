@@ -55,13 +55,13 @@ fn bearer_of(req: &Request<Incoming>) -> &str {
 }
 
 /// Console token only (header or ?token=). Config read/write, restart and update are console-only:
-/// a paired peer token must not reach them — peer -> PUT config (cdp.exePath / releaseRepo) ->
+/// a remote access key must not reach them — key -> PUT config (cdp.exePath / releaseRepo) ->
 /// restart/update was a privilege chain into code execution on this node (review, security).
 fn console_authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> bool {
     console_token_ok(&deps.token, bearer_of(req), query)
 }
 
-/// Pure core of console_authorized: only the console token itself passes — a peer token,
+/// Pure core of console_authorized: only the console token itself passes — a remote key,
 /// however valid for the session surface, never does.
 fn console_token_ok(token: &str, bearer: &str, query: &str) -> bool {
     if token.is_empty() { return false; }
@@ -72,7 +72,7 @@ fn query_token(query: &str) -> Option<String> {
     query.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == "token").map(|(_, v)| urldecode(v)))
 }
 
-/// Routes a directed remote key (or legacy pair token) must never reach: reconfiguring this hub,
+/// Routes a directed remote key must never reach: reconfiguring this hub,
 /// restarting/updating it directly, and managing who may control it. Everything else on the
 /// session surface (tasks/session/ask/attachment/status/events/fed status+events+restricted
 /// update) is the grant. This is the auth matrix in one place; handlers also check console
@@ -81,26 +81,24 @@ fn console_only_route(method: &Method, path: &str) -> bool {
     matches!((method.as_str(), path),
         ("GET", "/api/config") | ("PUT", "/api/config")
         | ("POST", "/api/restart") | ("POST", "/api/update")
-        | ("GET", "/api/fed/peers")
-        | ("POST", "/api/fed/pair") | ("POST", "/api/fed/join")
-        | ("POST", "/api/fed/unpair"))
+        | ("GET", "/api/fed/peers"))
         || path.starts_with("/api/fed/access-keys") || path.starts_with("/api/fed/remotes")
 }
 
 fn authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> bool {
     if console_authorized(deps, req, query) { return true; }
-    // A directed remote key (or legacy pair token) works for the session/federation surface:
+    // A directed remote key works for the session/federation surface:
     // the grant is driving sites, not reconfiguring or restarting this hub (console_only_route
     // is enforced by the handlers). Bearer header, or ?token= for EventSource (browser opening
     // an access link enters as this restricted identity).
     let t = bearer_of(req);
-    if deps.fed.remote_key_matches(t) || deps.fed.legacy_token_matches(t) { return true; }
-    query_token(query).is_some_and(|v| deps.fed.remote_key_matches(&v) || deps.fed.legacy_token_matches(&v))
+    if deps.fed.remote_key_matches(t) { return true; }
+    query_token(query).is_some_and(|v| deps.fed.remote_key_matches(&v))
 }
 
-/// True when the caller holds a directed remote key or a legacy pair token (not the console token).
-fn peer_authorized(deps: &WebDeps, bearer: &str) -> bool {
-    deps.fed.remote_key_matches(bearer) || deps.fed.legacy_token_matches(bearer)
+/// True when the caller holds a directed remote key (not the console token).
+fn remote_authorized(deps: &WebDeps, bearer: &str) -> bool {
+    deps.fed.remote_key_matches(bearer)
 }
 
 fn json_resp(status: StatusCode, v: Value) -> Response<Full<Bytes>> {
@@ -270,7 +268,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     }
 
     // ---- federation (peer hubs) ----
-    // These answer without the console token: peers authenticate with their pair token (or the one-time PIN).
+    // These answer without the console token: controllers authenticate with their remote access key.
     if path.starts_with("/api/fed/") {
         let op = path.trim_start_matches("/api/fed/").to_string();
         return Ok(fed_handle(deps.clone(), &method, &op, &q, req).await);
@@ -303,7 +301,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         if !console_authorized(&deps, &req, &query) { return Ok(eresp(StatusCode::UNAUTHORIZED, "console token required")); }
         // Console "save & restart": answer first, then exit so the supervisor relaunches the hub with the
         // new config (driver/CDP/port changes only take effect at startup). Console-only (above):
-        // a paired peer must not restart this hub. The supervisor's relaunch
+        // a remote key must not restart this hub. The supervisor's relaunch
         // delay for a long-running hub is ~10 s (existing backoff, unchanged). A hub started manually
         // with --hub (no supervisor) will NOT come back on its own.
         tokio::spawn(async {
@@ -316,7 +314,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         if q.get("cached").map(|v| v == "1").unwrap_or(false) {
             let mut lists = deps.sessions.cached_lists();
             // Paired peers: a stale, empty entry per peer so the console fetches it like any stale site.
-            for p in deps.fed.peers() { lists.insert(format!("@{}", p.node), crate::types::TaskListEntry { tasks: vec![], error: None, stale: Some(true) }); }
+            for p in deps.fed.remotes() { lists.insert(format!("@{}", p.node), crate::types::TaskListEntry { tasks: vec![], error: None, stale: Some(true) }); }
             return Ok(jresp(StatusCode::OK, serde_json::to_value(lists).unwrap_or(Value::Null)));
         }
         let refresh = q.get("refresh").map(|v| v == "1").unwrap_or(false);
@@ -333,7 +331,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
                             out.insert(crate::federate::Federate::qualify(s, node), crate::types::TaskListEntry { tasks, error: e["error"].as_str().map(String::from), stale: Some(false) });
                         } }
                     },
-                    Err(e) => { let name = deps.fed.peers().iter().find(|p| p.node == node).map(|p| p.name.clone()).unwrap_or_default(); out.insert(format!("@{node}"), crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{name} 离线：{e}")), stale: None }); }
+                    Err(e) => { let name = deps.fed.remotes().iter().find(|p| p.node == node).map(|p| p.name.clone()).unwrap_or_default(); out.insert(format!("@{node}"), crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{name} 离线：{e}")), stale: None }); }
                 }
                 return Ok(jresp(StatusCode::OK, serde_json::to_value(out).unwrap_or(Value::Null)));
             }
@@ -341,7 +339,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
                 let local = crate::federate::unqualify(site).to_string();
                 let entry = match deps.fed.call_timeout(node, "GET", &format!("tasks?site={}", urlencode(&local)), None, Some(std::time::Duration::from_secs(45))).await {
                     Ok(v) => crate::types::TaskListEntry { tasks: v["tasks"].as_array().map(|a| a.iter().filter_map(|t| serde_json::from_value(t.clone()).ok()).collect()).unwrap_or_default(), error: None, stale: Some(false) },
-                    Err(e) => crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{} 离线：{e}", deps.fed.peers().iter().find(|p| p.node == node).map(|p| p.name.clone()).unwrap_or_default())), stale: None },
+                    Err(e) => crate::types::TaskListEntry { tasks: vec![], error: Some(format!("{} 离线：{e}", deps.fed.remotes().iter().find(|p| p.node == node).map(|p| p.name.clone()).unwrap_or_default())), stale: None },
                 };
                 let mut out = std::collections::BTreeMap::new(); out.insert(site.clone(), entry);
                 return Ok(jresp(StatusCode::OK, serde_json::to_value(out).unwrap_or(Value::Null)));
@@ -355,7 +353,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
         // Peers' sites appear with a node suffix (muse@helium@<node>); an unreachable peer yields an error entry, never a hang.
         let (mut lists, peer_results) = futures::future::join(
             deps.sessions.task_lists(refresh),
-            futures::future::join_all(deps.fed.peers().into_iter().map(|p| {
+            futures::future::join_all(deps.fed.remotes().into_iter().map(|p| {
                 let fed = deps.fed.clone();
                 async move {
                     let got = fed.call_timeout(&p.node, "GET", "tasks", None, Some(std::time::Duration::from_secs(45))).await;
@@ -690,7 +688,7 @@ async fn mcp_call(deps: Arc<WebDeps>, id: Value, name: &str, args: &Value) -> Va
                     // Same merge as GET /api/tasks: local sites + each peer under node-qualified keys.
                     let (mut lists, peer_results) = futures::future::join(
                         deps.sessions.task_lists(refresh),
-                        futures::future::join_all(deps.fed.peers().into_iter().map(|p| {
+                        futures::future::join_all(deps.fed.remotes().into_iter().map(|p| {
                             let fed = deps.fed.clone();
                             async move { let got = fed.call_timeout(&p.node, "GET", "tasks", None, Some(std::time::Duration::from_secs(45))).await; (p, got) }
                         })),
@@ -812,13 +810,12 @@ async fn mcp_call(deps: Arc<WebDeps>, id: Value, name: &str, args: &Value) -> Va
 ///   POST remotes {link}                    -> add/update a node this hub controls (verified via its fed/info)
 ///   POST remotes/addr {node, addr}         -> edit a remote's address (IP changed; no re-adding)
 ///   POST remotes/remove {node}             -> stop controlling it (grants it nothing here either way)
-/// Legacy PIN pairing (kept compatible):
-///   POST pair {addr} -> {pin}; POST join {addr, pin}; POST accept {addr, pin, node}; POST unpair {node}
 /// Shared:
 ///   GET  info   -> { node, paired, auth }  (anyone: identity check; auth says how the caller authenticated)
-///   GET  peers  -> console only: unified peers + remotes + access keys + LAN host candidates
-///   GET  status / events -> this node's own site state / page events (console, remote key, or pair token)
-///   POST update -> console {node} forwards; remote/pair caller triggers this node's own restricted update
+///   GET  peers  -> console only: remotes + access keys + LAN host candidates
+///   GET  status / events -> this node's own site state / page events (console or remote key)
+///   POST update -> console {node} forwards; remote caller triggers this node's own restricted update
+/// (PIN pairing endpoints pair/join/accept/unpair/forget were removed in v0.3.61 — they 404 now.)
 async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<String, String>, req: Request<Incoming>) -> Response<Boxed> {
     fn jresp(s: StatusCode, v: Value) -> Response<Boxed> { json_resp(s, v).map(|b| b.boxed()) }
     fn eresp(s: StatusCode, m: &str) -> Response<Boxed> { err_resp(s, m).map(|b| b.boxed()) }
@@ -826,18 +823,18 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
     let me = fed.node_info();
     let bearer = req.headers().get("authorization").and_then(|v| v.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").to_string();
     let console = console_token_ok(&deps.token, &bearer, "");
-    let peer = peer_authorized(&deps, &bearer);
+    let peer = remote_authorized(&deps, &bearer);
     let port = deps.cfg.web.as_ref().and_then(|w| w.port).unwrap_or(3220);
 
     if *method == Method::GET && op == "info" {
-        let auth = if console { "console" } else if fed.remote_key_matches(&bearer) { "remote" }
-            else if fed.legacy_token_matches(&bearer) { "pair" } else { "none" };
+        let auth = if console { "console" } else if fed.remote_key_matches(&bearer) { "remote" } else { "none" };
         return jresp(StatusCode::OK, json!({ "node": me, "paired": peer, "auth": auth, "version": crate::update::CURRENT }));
     }
     if *method == Method::GET && op == "peers" {
         if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
-        let peers: Vec<Value> = fed.peers().into_iter().map(|p| json!({ "node": p.node, "name": p.name, "addr": p.addr, "pairedAt": p.paired_at, "lastSeen": p.last_seen, "source": p.source })).collect();
-        let remotes: Vec<Value> = fed.remotes().into_iter().map(|r| json!({ "node": r.node, "name": r.name, "addr": r.addr, "addedAt": r.added_at, "lastSeen": r.last_seen, "shadowedLegacy": fed.has_legacy_peer(&r.node) })).collect();
+        let remotes: Vec<Value> = fed.remotes().into_iter().map(|r| json!({ "node": r.node, "name": r.name, "addr": r.addr, "addedAt": r.added_at, "lastSeen": r.last_seen })).collect();
+        // `peers` mirrors remotes for the console's node tabs (same list; no legacy entries any more).
+        let peers = remotes.clone();
         let hosts = crate::federate::lan_hosts();
         let default_host = hosts.first().cloned().unwrap_or_else(|| "127.0.0.1".into());
         let access_keys: Vec<Value> = fed.access_keys().into_iter().map(|k| json!({
@@ -848,18 +845,18 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
             "lanHosts": hosts, "port": port }));
     }
     if *method == Method::GET && op == "status" {
-        // A paired peer asks how THIS node's sites are doing (activity/auth/ping) so its dashboard can show
-        // remote state truthfully. Local sites only, never our own `remote` merge: peers asking each other
-        // must not recurse. The pair token is the credential, same as every other federated call.
-        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        // A controller asks how THIS node's sites are doing (activity/auth/ping) so its dashboard can show
+        // remote state truthfully. Local sites only, never our own `remote` merge: nodes asking each other
+        // must not recurse. The access key is the credential, same as every other federated call.
+        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a controller"); }
         return jresp(StatusCode::OK, local_peer_status(&deps).await);
     }
     if *method == Method::GET && op == "events" {
-        // A paired peer subscribes to THIS node's page-change events (CDP observer) so its console can
+        // A controller subscribes to THIS node's page-change events (CDP observer) so its console can
         // re-read remote transcripts near-realtime instead of waiting out the poll cadence. Page events
         // only — no logs/traces/replies cross this channel, and only for our own sites (the subscriber
         // qualifies the site key with our node id; our peers' events are never re-forwarded).
-        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a controller"); }
         return sse(deps, true);
     }
     let body = match read_body(req).await { Ok(b) => serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null), Err(()) => return eresp(StatusCode::PAYLOAD_TOO_LARGE, "request body too large") };
@@ -903,7 +900,7 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
             };
             // Verify before storing: the key must authenticate as "remote" on that node, and the
             // node id in the link (when present) must be the node that answers.
-            let info = match fed.call_unpaired(&parsed.addr, "GET", "fed/info", None, Some(&parsed.key)).await {
+            let info = match fed.call_probe(&parsed.addr, "GET", "fed/info", None, Some(&parsed.key)).await {
                 Ok((200, v)) => v,
                 Ok((code, v)) => return eresp(StatusCode::BAD_GATEWAY, &format!("对方返回 {code}：{}", v["error"].as_str().unwrap_or(""))),
                 Err(e) => return eresp(StatusCode::BAD_GATEWAY, &format!("连不上 {}：{e}", parsed.addr)),
@@ -918,11 +915,10 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
                 if want != &node.id { return eresp(StatusCode::BAD_GATEWAY, "链接里的节点 id 与实际应答的节点不一致"); }
             }
             let name = if node.name.is_empty() { parsed.name.clone().unwrap_or_else(|| node.id.clone()) } else { node.name.clone() };
-            let shadowed = fed.has_legacy_peer(&node.id);
             let entry = crate::config::RemoteNodeCfg { node: node.id.clone(), name: name.clone(), addr: parsed.addr.clone(),
                 key: parsed.key.clone(), added_at: chrono::Local::now().timestamp_millis(), last_seen: None };
             return match fed.upsert_remote(entry) {
-                Ok(updated) => jresp(StatusCode::OK, json!({ "ok": true, "updated": updated, "shadowedLegacy": shadowed,
+                Ok(updated) => jresp(StatusCode::OK, json!({ "ok": true, "updated": updated,
                     "remote": { "node": node.id, "name": name, "addr": parsed.addr }, "version": info["version"] })),
                 Err(e) => eresp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
             };
@@ -938,7 +934,7 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
             return match fed.update_remote_addr(node, addr) {
                 Ok(true) => {
                     let norm = crate::federate::normalize_addr(addr).unwrap_or_else(|_| addr.to_string());
-                    let verified = matches!(fed.call_unpaired(&norm, "GET", "fed/info", None, Some(&key)).await,
+                    let verified = matches!(fed.call_probe(&norm, "GET", "fed/info", None, Some(&key)).await,
                         Ok((200, v)) if v["auth"].as_str() == Some("remote") && v["node"]["id"].as_str() == Some(node));
                     jresp(StatusCode::OK, json!({ "ok": true, "addr": norm, "verified": verified }))
                 }
@@ -957,11 +953,11 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
         return eresp(StatusCode::NOT_FOUND, "unknown remote op");
     }
     if *method == Method::POST && op == "update" {
-        // Two callers: the console with {node} forwards to that peer; a paired peer (no node) asks
+        // Two callers: the console with {node} forwards to that remote; a controller (no node) asks
         // THIS node to check + install its own latest release. Restricted form (review, security):
-        // the peer's body is ignored entirely — it cannot name a repo, version or asset; the source
+        // the caller's body is ignored entirely — it cannot name a repo, version or asset; the source
         // is this node's own validated web.releaseRepo, which only the console token can change
-        // (PUT /api/config is console-only). A peer can thus only trigger, at a time of its
+        // (PUT /api/config is console-only). A controller can thus only trigger, at a time of its
         // choosing, the same update this node would install from its own configured repo.
         if console {
             if let Some(node) = body["node"].as_str() {
@@ -971,67 +967,17 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
                 };
             }
         }
-        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a peer"); }
+        if !console && !peer { return eresp(StatusCode::UNAUTHORIZED, "not a controller"); }
         let _ = deps.updater.check().await;
         return match deps.updater.install().await {
             Ok(v) => jresp(StatusCode::OK, json!({ "ok": true, "installing": v, "from": crate::update::CURRENT })),
             Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
         };
     }
-    if *method == Method::POST && op == "pair" {
-        if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
-        let Some(addr) = body["addr"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "addr required") };
-        return match fed.begin_pair(addr) { Ok(pin) => jresp(StatusCode::OK, json!({ "pin": pin, "addr": fed_addr(addr), "ttlSec": crate::federate::PIN_TTL.as_secs() })), Err(e) => eresp(StatusCode::BAD_REQUEST, &e.to_string()) };
-    }
-    if *method == Method::POST && op == "join" {
-        if !console { return eresp(StatusCode::UNAUTHORIZED, "console token required"); }
-        let (Some(addr), Some(pin)) = (body["addr"].as_str(), body["pin"].as_str()) else { return eresp(StatusCode::BAD_REQUEST, "addr and pin required") };
-        // The PIN is the one the PEER's console is showing; send it there together with who we are.
-        return match fed.call_unpaired(addr, "POST", "fed/accept", Some(json!({ "addr": addr, "pin": pin, "node": me })), None).await {
-            Ok((200, v)) => {
-                let node = serde_json::from_value::<crate::federate::NodeInfo>(v["node"].clone()).unwrap_or_default();
-                let token = v["token"].as_str().unwrap_or("").to_string();
-                if node.id.is_empty() || token.is_empty() { return eresp(StatusCode::BAD_GATEWAY, "peer returned no node/token"); }
-                fed.complete_pair(addr, &node, &token);
-                jresp(StatusCode::OK, json!({ "ok": true, "peer": { "node": node.id, "name": node.name } }))
-            }
-            Ok((code, v)) => eresp(StatusCode::BAD_GATEWAY, &format!("peer said {code}: {}", v["error"].as_str().unwrap_or(""))),
-            Err(e) => eresp(StatusCode::BAD_GATEWAY, &e.to_string()),
-        };
-    }
-    if *method == Method::POST && op == "accept" {
-        // A peer presents the PIN we issued. `pair` keyed the pending entry by the address as OUR user typed it,
-        // and the peer sends that same string back (we passed it along in `join`), so both sides agree on the key.
-        let (Some(pin), Some(addr)) = (body["pin"].as_str(), body["addr"].as_str()) else { return eresp(StatusCode::BAD_REQUEST, "pin and addr required") };
-        let node = serde_json::from_value::<crate::federate::NodeInfo>(body["node"].clone()).unwrap_or_default();
-        if node.id.is_empty() { return eresp(StatusCode::BAD_REQUEST, "node required"); }
-        if node.id == me.id { return eresp(StatusCode::BAD_REQUEST, "cannot pair with yourself"); }
-        deps.hub.bus.log("info", format!("fed/accept from {} node={} pin_len={}", addr, node.id, pin.len()));
-        return match fed.accept(pin, &node) {
-            Ok((me, token)) => jresp(StatusCode::OK, json!({ "node": me, "token": token })),
-            Err(e) => eresp(StatusCode::FORBIDDEN, &e.to_string()),
-        };
-    }
-    if *method == Method::POST && op == "forget" {
-        // The peer that holds a pair token with us asks us to drop it. Only a real peer can know the token.
-        let from = fed.legacy_node_for_token(&bearer);
-        let Some(from) = from else { return eresp(StatusCode::UNAUTHORIZED, "not a peer") };
-        let _ = body["node"].as_str();
-        let _ = fed.unpair(&from);
-        return jresp(StatusCode::OK, json!({ "ok": true }));
-    }
-    if console && *method == Method::POST && op == "unpair" {
-        let Some(node) = body["node"].as_str() else { return eresp(StatusCode::BAD_REQUEST, "node required") };
-        // Tell the peer first (best effort, with the pair token we are about to drop) so both sides forget each other.
-        let peer = fed.peers().into_iter().find(|p| p.node == node);
-        if let Some(p) = &peer { let _ = fed.call(node, "POST", "fed/forget", Some(json!({ "node": fed.node_info().id }))).await; }
-        return if fed.unpair(node) { jresp(StatusCode::OK, json!({ "ok": true })) } else { eresp(StatusCode::NOT_FOUND, "not paired") };
-    }
     let _ = q;
     eresp(StatusCode::NOT_FOUND, "unknown fed op")
 }
 
-fn fed_addr(addr: &str) -> String { crate::federate::normalize_addr(addr).unwrap_or_else(|_| addr.to_string()) }
 
 /// True for a site key a peer reports as ITS OWN: `family` or `family@browser`, where the browser segment is not a
 /// 16-hex node id (an older peer build mis-qualifies its own peers' sites as `site@node`; never re-aggregate those).
@@ -1128,7 +1074,7 @@ fn restore_masked_secrets(new: &mut Value, old: &Value) {
     }
 }
 
-/// This node's own site state, for a paired peer's dashboard (GET /api/fed/status). Site keys are LOCAL
+/// This node's own site state, for a controller's dashboard (GET /api/fed/status). Site keys are LOCAL
 /// (`muse@helium`); the asking peer qualifies them with our node id when merging. Deliberately no `remote`
 /// field and no relay/config detail: a peer needs site state, not our console internals, and peers polling
 /// each other must never recurse into each other's merges.
@@ -1233,7 +1179,7 @@ async fn refresh_remote(deps: Arc<WebDeps>, node: String, name: String) {
 ///   lastPing: {<qualifiedSite>: epochSec}, blocked/caps/current likewise, sites: [{site, tab, browser}] } }
 /// Synchronous and cache-only; stale entries refresh in the background.
 fn remote_status(deps: &Arc<WebDeps>, force: bool) -> Value {
-    let peers = deps.fed.peers();
+    let peers = deps.fed.remotes();
     let mut out = serde_json::Map::new();
     let mut spawn: Vec<(String, String)> = Vec::new();
     {
@@ -1320,28 +1266,28 @@ fn qualify_page_event(node: &str, e: &Value) -> Option<(String, &'static str)> {
     Some((Federate::qualify(site, node), kind))
 }
 
-/// Keep one SSE subscription per paired peer (GET /api/fed/events) and re-emit its page events locally
+/// Keep one SSE subscription per remote node (GET /api/fed/events) and re-emit its page events locally
 /// under node-qualified site keys, so a remote CDP session updates the console like a local one.
 /// Reconnects with backoff; an older peer without fed/events (404) backs off to a minute and the
 /// console simply keeps chained polling for that node. State changes log once, not per retry.
 fn spawn_peer_event_subscriptions(deps: Arc<WebDeps>) {
     tokio::spawn(async move {
-        // node -> (addr+token fingerprint, task)
+        // node -> (addr+key fingerprint, task)
         let mut tasks: HashMap<String, (String, tokio::task::JoinHandle<()>)> = HashMap::new();
         loop {
-            let peers = deps.fed.peers();
+            let peers = deps.fed.remotes();
             tasks.retain(|node, (_, h)| {
                 let keep = peers.iter().any(|p| &p.node == node);
                 if !keep { h.abort(); }
                 keep
             });
             for peer in peers {
-                let fp = format!("{}|{}", peer.addr, peer.token);
+                let fp = format!("{}|{}", peer.addr, peer.key);
                 let stale = tasks.get(&peer.node).map(|(f, h)| f != &fp || h.is_finished()).unwrap_or(true);
                 if stale {
                     if let Some((_, h)) = tasks.remove(&peer.node) { h.abort(); }
                     let d = deps.clone();
-                    let handle = tokio::spawn(peer_event_loop(d, peer.node.clone(), peer.name.clone(), peer.addr.clone(), peer.token.clone()));
+                    let handle = tokio::spawn(peer_event_loop(d, peer.node.clone(), peer.name.clone(), peer.addr.clone(), peer.key.clone()));
                     tasks.insert(peer.node.clone(), (fp, handle));
                 }
             }
@@ -1538,11 +1484,10 @@ mod remote_status_tests {
 
     #[test]
     fn remote_key_auth_matrix() {
-        // Denied for a directed remote key (and legacy pair token): hub administration.
+        // Denied for a directed remote key: hub administration.
         for (m, path) in [(Method::GET, "/api/config"), (Method::PUT, "/api/config"),
                           (Method::POST, "/api/restart"), (Method::POST, "/api/update"),
-                          (Method::GET, "/api/fed/peers"), (Method::POST, "/api/fed/pair"),
-                          (Method::POST, "/api/fed/join"), (Method::POST, "/api/fed/unpair"),
+                          (Method::GET, "/api/fed/peers"),
                           (Method::POST, "/api/fed/access-keys"), (Method::POST, "/api/fed/access-keys/revoke"),
                           (Method::POST, "/api/fed/access-keys/rotate"), (Method::POST, "/api/fed/remotes"),
                           (Method::POST, "/api/fed/remotes/addr"), (Method::POST, "/api/fed/remotes/remove")] {
@@ -1595,12 +1540,12 @@ mod remote_status_tests {
     }
 
     #[test]
-    fn console_only_gate_rejects_peer_tokens() {
+    fn console_only_gate_rejects_remote_keys() {
         assert!(console_token_ok("console-tok", "console-tok", ""));
         assert!(console_token_ok("console-tok", "", "token=console-tok"));
-        // A paired peer's token is not the console token, in header or query.
-        assert!(!console_token_ok("console-tok", "peer-tok", ""));
-        assert!(!console_token_ok("console-tok", "", "token=peer-tok"));
+        // A remote access key is not the console token, in header or query.
+        assert!(!console_token_ok("console-tok", "remote-key", ""));
+        assert!(!console_token_ok("console-tok", "", "token=remote-key"));
         assert!(!console_token_ok("console-tok", "", ""));
         assert!(!console_token_ok("", "", ""));
     }

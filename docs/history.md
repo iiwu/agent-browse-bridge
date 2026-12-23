@@ -21,7 +21,7 @@
 | 附件上传（控制台 multipart）/ 附件下载 / 停止生成（`/api/session/stop`） | 🟡 | |
 | HTTP API：`/api/ask`、`/api/tasks`、`/api/session/*`、`/api/status`、`/api/config`、`/api/health[/browser]`、SSE | ✅ | `/api/simulate` 未移植，回 501 |
 | 多浏览器（Edge / Helium / Chrome 等 Chromium，`站点@浏览器`） | ✅ | 每浏览器每站点一个标签页，重复标签自动清理 |
-| 多机有向远程访问（访问链接、旧 PIN 配对兼容、远程站点读写） | ✅ | 见下文「多台机器」；v0.3.59，待实机验证 |
+| 多机有向远程访问（访问链接、远程站点读写；PIN 配对 v0.3.61 删除） | ✅ | 见下文「多台机器」；v0.3.59，待实机验证 |
 | 页面心跳 `heartbeatSeconds`、等待回复防睡眠 `preventSleep`、relay 保活 `heartbeatMinutes` | 🟡 | |
 | CI（`.github/workflows/ci.yml`：JS 语法检查 + `cargo check` / `cargo test`） | 🟡 | 待首次在 GitHub 上运行验证；打包/发版仍是 release.yml |
 | **MCP**（`POST /mcp`） | ✅ | Streamable HTTP、无状态；工具 ask/list_tasks/read_transcript/send/status/create_task/decide，接入见 SKILL.md §0 |
@@ -233,7 +233,7 @@ rs/hub/src/
   hub.rs         每站点互斥锁、审批登记、wait_reply 完成判定、事件总线（SSE）
   session.rs     任务缓存 60 s、open 超越、签名 unchanged 读取、5 s 活动缓存
   web.rs         /api/* 路由 + SSE（重放后发 live 标记）；/api/simulate 回 501（未移植）；/mcp 为 MCP 入口（mcp.rs 协议层）
-  federate.rs    多机配对：PIN 握手、pair token、远程站点转发
+  federate.rs    多机有向远控：访问密钥、远程站点转发
   tray.rs        系统托盘图标 + 菜单（打开控制台 / 复制 Dashboard URL / 退出）
 page/            页内 JS（浏览器里执行，hub 只当字符串发送；站点改版改这里，不用重编）
   _shared/       _rich（markdown 消毒）_choices _pick_scroller _text_walk
@@ -269,14 +269,14 @@ c（被控）──生成访问链接（标签 a）──▶ a 粘贴添加 ─�
 
 **权限边界**：远程密钥只能驱动会话（读/发/停止/审批/附件/状态/事件/受限触发自更新），
 **不能**读改 config、重启、直达 update、生成/吊销密钥、添加远程节点——这些是控制台 token 专属。
-局域网 HTTP 下密钥明文传输（旧 PIN 方案的 pair token 同样如此）；跨网络走 Tailscale。
+局域网 HTTP 下密钥明文传输；跨网络走 Tailscale。
 
-**旧 PIN 配对兼容**：对称双向配对（`.runtime/peers.json`）继续可用，UI 折叠在「旧配对」区；
-同一节点同时有访问链接与旧配对时链接优先（旧条目保留，移除远程节点后恢复）。
+**PIN 配对已删除（v0.3.61）**：旧的对称双向 PIN 配对（`.runtime/peers.json`）不再读取，
+只靠 PIN 配对的节点升级后互通断开，需在被控端生成访问链接、主控端粘贴重新添加。文件本身保留不动。
 
-协议：`GET /api/fed/info`、`GET /api/fed/peers`（控制台：统一节点+remotes+密钥+局域网地址候选）、
+协议：`GET /api/fed/info`、`GET /api/fed/peers`（控制台：remotes+密钥+局域网地址候选）、
 `POST /api/fed/{access-keys,access-keys/revoke,access-keys/rotate,remotes,remotes/addr,remotes/remove}`（控制台）、
-旧 `POST /api/fed/{pair,join,accept,unpair,forget}`、`GET /api/fed/{status,events}`、`POST /api/fed/update`（受限）。
+`GET /api/fed/{status,events}`、`POST /api/fed/update`（受限）。旧 PIN 端点已删除（404）。
 站点键 `site[@browser]@node`，无浏览器写 `site@@node` 保证两个 `@`。
 
 ## 已知限制 / 待做
