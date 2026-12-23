@@ -1,6 +1,8 @@
 # agent-bridge installer (Windows, PowerShell 5.1+). No Node needed.
 #
 #   irm https://raw.githubusercontent.com/o3ku/agent-browse-bridge/main/install.ps1 | iex      (download + run)
+#   fork build:  $env:AGENT_BRIDGE_REPO='iiwu/agent-browse-bridge'; irm https://raw.githubusercontent.com/iiwu/agent-browse-bridge/main/install.ps1 | iex
+#                (or .\install.ps1 -Repo iiwu/agent-browse-bridge) — downloads + self-update then follow that repo
 #   .\install.ps1                                                                                   (inside an unzipped Release)
 #   .\install.ps1 -Uninstall                                                                        (remove autostart)
 #
@@ -16,6 +18,7 @@
 param(
   [string]$Dir = (Join-Path $env:LOCALAPPDATA 'agent-bridge'),
   [string]$Version = '',
+  [string]$Repo = $(if ($env:AGENT_BRIDGE_REPO) { $env:AGENT_BRIDGE_REPO } else { 'o3ku/agent-browse-bridge' }),
   [switch]$Uninstall,
   [switch]$NoStart,
   [switch]$NoAutostart,   # everything except the Startup-folder entry (tests, second installs)
@@ -76,12 +79,12 @@ if ($live.Count -gt 0) {
 Write-Host "agent-bridge installer" -ForegroundColor White
 if (-not $src) {
   if (-not $Version) {
-    try { $Version = (Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'agent-bridge-install' } 'https://api.github.com/repos/o3ku/agent-browse-bridge/releases/latest').tag_name.TrimStart('v') }
+    try { $Version = (Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'agent-bridge-install' } "https://api.github.com/repos/$Repo/releases/latest").tag_name.TrimStart('v') }
     catch { Fail "Could not ask GitHub for the latest release ($($_.Exception.Message)). Download the zip yourself and run install.ps1 from inside it, or pass -Version 0.2.4" }
   }
   Step 0 "Downloading agent-bridge $Version from GitHub Releases"
   $zip = Join-Path $env:TEMP "agent-bridge-$Version-windows-x86_64.zip"
-  $url = "https://github.com/o3ku/agent-browse-bridge/releases/download/v$Version/agent-bridge-$Version-windows-x86_64.zip"
+  $url = "https://github.com/$Repo/releases/download/v$Version/agent-bridge-$Version-windows-x86_64.zip"
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
   $src = Join-Path $env:TEMP "agent-bridge-$Version"
   if (Test-Path $src) { Remove-Item $src -Recurse -Force }
@@ -170,6 +173,15 @@ if (-not (Test-Path $cfg)) {
   [IO.File]::WriteAllText($cfg, $text, (New-Object Text.UTF8Encoding $false))   # no BOM: serde_yaml reads the first key fine either way, but keep it clean
   Say "created config.yaml (console token generated)"
 } else { Say "kept existing config.yaml" }
+if ($Repo -ne 'o3ku/agent-browse-bridge') {
+  $cfgText = Get-Content $cfg -Raw -Encoding UTF8
+  if ($cfgText -notmatch '(?m)^\s*releaseRepo:\s*\S') {
+    if ($cfgText -match '(?m)^web:.*$') { $cfgText = $cfgText -replace '(?m)^(web:.*)$', "`$1`n  releaseRepo: $Repo" }
+    else { $cfgText = $cfgText.TrimEnd() + "`nweb:`n  releaseRepo: $Repo`n" }
+    [IO.File]::WriteAllText($cfg, $cfgText, (New-Object Text.UTF8Encoding $false))
+    Say "config.yaml releaseRepo -> $Repo (self-update follows this repo)"
+  }
+}
 $token = ((Select-String -Path $cfg -Pattern '^\s*token:\s*(\S+)' | Select-Object -First 1).Matches.Groups[1].Value)
 $port = ((Select-String -Path $cfg -Pattern '^\s*port:\s*(\d+)' | Select-Object -First 1).Matches.Groups[1].Value)
 if (-not $port) { $port = '3220' }

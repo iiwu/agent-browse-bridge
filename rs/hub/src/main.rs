@@ -5,10 +5,13 @@
 #![windows_subsystem = "windows"]
 mod adapter;
 mod browse;
+mod cdp;
 mod config;
+mod driver;
 mod federate;
 mod hark;
 mod hub;
+mod mcp;
 mod muse;
 mod pages;
 mod session;
@@ -77,15 +80,34 @@ async fn run() -> Result<()> {
     // Event bus first: the relay client reports every call to it (the console's 调用记录 pane).
     let bus = Arc::new(hub::Bus::default());
     let bus_t = bus.clone();
-    let browse = Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(Arc::new(move |tool: &str, ms: u64, ok: bool, err: Option<&str>| {
+    let trace: Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync> = Arc::new(move |tool: &str, ms: u64, ok: bool, err: Option<&str>| {
         bus_t.trace(serde_json::json!({ "ts": hub::Bus::now(), "tool": tool, "ms": ms, "ok": ok, "error": err }));
-    }))));
+    });
+    // Driver selection (`driver: browse|cdp`, default browse): Browse relay + extension in the daily
+    // browser, or CDP straight to a dedicated Edge profile (no relay, no extension). Adapters only see
+    // the Driver enum; the variable keeps its historical name to keep the diff small.
+    let browse = Arc::new(if cfg.use_cdp() {
+        let profiles = cfg.cdp_profiles();
+        log(format!("driver: cdp ({} dedicated Edge profile(s): {})", profiles.len(),
+            profiles.iter().map(|p| format!("{}:{}", p.name, p.port)).collect::<Vec<_>>().join(", ")));
+        // Route each configured site's tab to its profile (`muse@alt` -> alt, no suffix -> first).
+        let tab_profile: std::collections::HashMap<String, usize> = cfg.tabs.keys()
+            .map(|site| (config::site_slug(site), cfg.cdp_profile_index(site, &profiles))).collect();
+        let pool: Vec<Arc<cdp::Cdp>> = profiles.into_iter()
+            .map(|p| Arc::new(cdp::Cdp::new(p, log.clone(), Some(trace.clone())))).collect();
+        driver::Driver::Cdp(Arc::new(driver::CdpPool::new(pool, tab_profile)))
+    } else {
+        driver::Driver::Browse(Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(trace))))
+    });
 
     // Adapters: one per `tabs` entry in config.yaml (hark, muse, site@browser …).
     // Adapter diagnostics go to the hub log AND the console's log pane (they used to be file-only, which made a
     // failure on a peer machine impossible to read from here).
     let bus_for_log = bus.clone();
     let log = { let base = log_fn(); Arc::new(move |m: String| { base(m.clone()); bus_for_log.log("debug", m); }) as Arc<dyn Fn(String) + Send + Sync> };
+    // Dead config sections (channels/notify/browsers/defaultTask/web.enabled) parse but do nothing; say so
+    // once at startup instead of letting an old config.yaml look configured. See config::dead_key_warnings.
+    for w in &cfg.dead_config_warnings { log(w.clone()); }
     let mut adapters: HashMap<String, Arc<dyn SiteAdapter>> = HashMap::new();
     let mut sites_out = Vec::new();
     // The relay keys its tab registry by tab id ALONE and only accepts slug ids: `tabs new {id: muse, browser:
@@ -122,7 +144,11 @@ async fn run() -> Result<()> {
     }
     let updater = update::Updater::new();
     if updater.token.lock().is_empty() { if let Some(t) = cfg.web.as_ref().and_then(|w| w.release_token.as_ref()) { *updater.token.lock() = t.clone(); } }
-    (log)(format!("agent-bridge {} (latest release: github.com/{}/releases)", update::CURRENT, update::REPO));
+    if let Some(r) = cfg.web.as_ref().and_then(|w| w.release_repo.as_ref()).filter(|r| !r.trim().is_empty()) {
+        if update::valid_release_repo(r.trim()) { *updater.repo.lock() = r.trim().to_string(); }
+        else { (log)(format!("web.releaseRepo {r:?} 不是 owner/repo 形态，忽略（自更新仍用 {}）", update::REPO)); }
+    }
+    (log)(format!("agent-bridge {} (latest release: github.com/{}/releases)", update::CURRENT, updater.repo.lock()));
     {
         // Check for a newer release at startup (after 30 s, so the console is up first) and every 6 h.
         let u = updater.clone();
@@ -139,9 +165,23 @@ async fn run() -> Result<()> {
             }
         });
     }
-    let sessions = session::Sessions::new(hub.clone());
-    // Federation: this node's id and the peers it is paired with (root/.runtime/node.id, peers.json).
+    let sessions = session::Sessions::with_prevent_sleep(hub.clone(), cfg.prevent_sleep.unwrap_or(true));
+    // CDP page-change events -> console SSE ("page" events) + activity-cache invalidation. The driver
+    // reports tab slugs; map back to site keys here where both are known. Browse mode: no-op.
+    {
+        let tab_site: HashMap<String, String> = sites_out.iter().map(|(site, tab, _)| (tab.clone(), site.clone())).collect();
+        let (bus_ev, sessions_ev) = (bus.clone(), sessions.clone());
+        browse.set_page_event_handler(Arc::new(move |tab: &str, kind: &str| {
+            if let Some(site) = tab_site.get(tab) {
+                sessions_ev.invalidate_activity(site);
+                bus_ev.page_event(site, kind);
+            }
+        }));
+    }
+    // Federation: this node's id (root/.runtime/node.id); remotes/access keys live in config.yaml.
     let fed = federate::Federate::load(&root)?;
+    // Directed remote access lives in config.yaml (remotes + remoteAccess.keys), not .runtime.
+    fed.init_remote(&cfg, cfg_path.clone());
     (log)(format!("federation node {} ({})", fed.node_info().id, fed.node_info().name));
 
     // Heartbeat: every N minutes probe each site and reopen a hung tab (src/index.ts heartbeat).
@@ -154,6 +194,72 @@ async fn run() -> Result<()> {
                 let _ = bus;
             }
         });
+    }
+
+    // Page heartbeat: every heartbeatSeconds (default 60, 0 = off) a read-only eval per managed tab so the
+    // browser does not discard/freeze the muse/hark page while idle. Pure local JS, no agent quota. Tabs with
+    // a real relay call inside the interval are skipped; failures back off (x2, cap 5 min) and only the third
+    // consecutive failure escalates to recover(). Coexists with the minutes heartbeat above (relay keepalive).
+    {
+        let seconds = cfg.heartbeat_seconds.unwrap_or(60);
+        if seconds > 0 {
+            let hub = hub.clone(); let browse = browse.clone(); let log = log.clone();
+            tokio::spawn(async move {
+                use std::time::{Duration, Instant};
+                // site -> (consecutive failures, next due)
+                let mut state: HashMap<String, (u32, Instant)> = HashMap::new();
+                loop {
+                    tokio::time::sleep(Duration::from_secs(seconds.min(5))).await;
+                    for site in hub.sites() {
+                        let now = Instant::now();
+                        let (fails, due) = state.get(&site).copied().unwrap_or((0, now));
+                        if now < due { continue; }
+                        let Ok(adapter) = hub.adapter(&site) else { continue };
+                        let tab = adapter.tab_id().to_string();
+                        // Recently used for real work: the page is awake already, check again after the interval.
+                        if let Some(last) = browse.last_call(&tab) {
+                            if last.elapsed() < Duration::from_secs(seconds) {
+                                state.insert(site, (0, last + Duration::from_secs(seconds)));
+                                continue;
+                            }
+                        }
+                        // max_wait 1 ms: never queue behind a send; a busy site is awake by definition.
+                        let b = browse.clone(); let t = tab.clone();
+                        let pinged = hub.with_site(&site, |_a| async move { b.ping(&t).await }, Some(1)).await;
+                        match pinged {
+                            Ok(v) => {
+                                // "<readyState>:<composer?>:<url>": no composer on a login-ish URL means the
+                                // session expired — flag it for the console banner instead of failing sends later.
+                                let raw = v.as_str().map(|x| x.to_string()).or_else(|| v.as_object().and_then(|o| o.get("value")).and_then(|x| x.as_str()).map(|x| x.to_string())).unwrap_or_default();
+                                let mut parts = raw.splitn(3, ':');
+                                let _ready = parts.next();
+                                let composer = parts.next() == Some("true");
+                                let url = parts.next().unwrap_or("").to_ascii_lowercase();
+                                let loginish = ["login", "signin", "sign-in", "oauth", "/auth", "accounts."].iter().any(|k| url.contains(k));
+                                hub.set_auth_required(&site, !composer && loginish);
+                                hub.note_ping(&site);
+                                state.insert(site, (0, now + Duration::from_secs(seconds)));
+                            }
+                            Err(e) if e.to_string().contains("正忙") => {
+                                state.insert(site, (fails, now + Duration::from_secs(seconds)));
+                            }
+                            Err(e) => {
+                                let fails = fails + 1;
+                                log(format!("heartbeat {site}: ping failed ({fails}/3): {e}"));
+                                if fails >= 3 {
+                                    log(format!("heartbeat {site}: recovering tab after 3 failed pings"));
+                                    let _ = hub.with_site(&site, |a| async move { a.recover().await }, Some(1_000)).await;
+                                    state.insert(site, (0, now + Duration::from_secs(seconds)));
+                                } else {
+                                    let backoff = (seconds << fails).min(300);
+                                    state.insert(site, (fails, now + Duration::from_secs(backoff)));
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
     }
 
     let web = cfg.web.clone().unwrap_or_default();

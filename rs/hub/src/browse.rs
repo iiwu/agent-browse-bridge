@@ -32,10 +32,10 @@ impl std::fmt::Display for BrowseError {
 impl std::error::Error for BrowseError {}
 
 impl BrowseError {
-    fn msg(tool: &str, m: impl Into<String>) -> Self {
+    pub(crate) fn msg(tool: &str, m: impl Into<String>) -> Self {
         BrowseError { tool: tool.into(), message: m.into(), relay_down: false, tab_hung: false }
     }
-    fn classify(mut self) -> Self {
+    pub(crate) fn classify(mut self) -> Self {
         let m = self.message.to_ascii_lowercase();
         self.relay_down = m.contains("connection refused") || m.contains("econnrefused") || m.contains("error sending request") || m.contains("dns error") || m.contains("connect error");
         self.tab_hung = m.contains("timed out") || m.contains("timeout") || m.contains("navigation") && m.contains("timeout") || m.contains("target closed") || m.contains("renderer") || m.contains("is busy");
@@ -64,6 +64,10 @@ pub struct Browse {
     tab_browser: Arc<Mutex<HashMap<String, String>>>,
     default_browser: Arc<Mutex<Option<String>>>,
     stuck_since: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Last real (non-heartbeat) relay call per tab; the page heartbeat skips tabs used recently.
+    last_call: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Relay status cache (5 s): the console polls /api/status every 2 s, relay state changes rarely.
+    status_cache: Arc<Mutex<Option<(Instant, Value)>>>,
     starting: Arc<AsyncMutex<()>>,
     starting_at: Arc<Mutex<Option<Instant>>>,
     pub on_call: Option<Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync>>,
@@ -87,12 +91,16 @@ impl Browse {
             token,
             cli,
             auto_start,
-            client: Client::builder(TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(90)).build(HttpConnector::new()),
+            // 300 s idle pool (was 90 s): heartbeat/status traffic keeps the relay connection warm anyway, and a
+            // longer pool avoids a fresh TCP handshake after a quiet stretch. Loopback only, no fd pressure.
+            client: Client::builder(TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(300)).build(HttpConnector::new()),
             tab_chains: Arc::default(),
             tab_opts: Arc::default(),
             tab_browser: Arc::default(),
             default_browser: Arc::default(),
             stuck_since: Arc::default(),
+            last_call: Arc::default(),
+            status_cache: Arc::default(),
             starting: Arc::default(),
             starting_at: Arc::default(),
             on_call: trace,
@@ -105,10 +113,23 @@ impl Browse {
         self.tab_chains.lock().entry(tab.to_string()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
     }
 
+    /// When the tab last had a real (non-heartbeat) relay call, if ever in this process.
+    pub fn last_call(&self, tab: &str) -> Option<Instant> { self.last_call.lock().get(tab).copied() }
+
     /// One call at a time per tab; retries "busy"; re-spawns the relay when it is down; recovers a stuck tab.
     pub async fn call(&self, name: &str, args: Value, timeout_ms: u64) -> Result<Value> {
+        self.call_impl(name, args, timeout_ms, true).await
+    }
+
+    /// Heartbeat variant: same path, but does not count as tab activity for the skip check.
+    pub async fn call_heartbeat(&self, name: &str, args: Value, timeout_ms: u64) -> Result<Value> {
+        self.call_impl(name, args, timeout_ms, false).await
+    }
+
+    async fn call_impl(&self, name: &str, args: Value, timeout_ms: u64, touch: bool) -> Result<Value> {
         let t0 = Instant::now();
         let tab = args.get("tab").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        if touch && !tab.is_empty() { self.last_call.lock().insert(tab.clone(), Instant::now()); }
         // Scope every tab call to the browser that owns the tab id. Two browsers may use the same tab id
         // (`muse` in Edge, `muse-he` in Helium is the convention, but after a browser restart the relay resolves a bare
         // id to whichever browser claimed it first -> "relay error" on the other one). ensure_tab recorded the owner.
@@ -359,6 +380,13 @@ impl Browse {
         self.call("fill", json!({"tab":tab,"ref":ref_,"value":value,"submit":true,"force":force}), 120_000).await
     }
 
+    /// fill_submit addressed by CSS selector instead of a snapshot ref: saves the full accessibility-tree
+    /// snapshot (maxItems 200) that finding the composer ref used to cost on every send. Callers fall back to
+    /// snapshot+ref when the relay rejects the selector form.
+    pub async fn fill_submit_selector(&self, tab: &str, selector: &str, value: &str, force: bool) -> Result<Value> {
+        self.call("fill", json!({"tab":tab,"selector":selector,"value":value,"submit":true,"force":force}), 120_000).await
+    }
+
     /// Raw eval; returns the `value` when the relay wraps one.
     pub async fn eval(&self, tab: &str, expression: &str) -> Result<Value> {
         let r = self.call("eval", json!({"tab":tab,"expression":expression}), 120_000).await?;
@@ -368,6 +396,13 @@ impl Browse {
             }
         }
         Ok(r)
+    }
+
+    /// Page heartbeat / wake probe: one read-only eval returning "<readyState>:<composer?>:<url>".
+    /// No navigation, click or reload; pure local JS in the page, consumes no agent quota.
+    /// Short timeout so a hung page fails fast. The URL lets the heartbeat spot a login page.
+    pub async fn ping(&self, tab: &str) -> Result<Value> {
+        self.call_heartbeat("eval", json!({"tab":tab,"expression":"document.readyState + ':' + (!!document.querySelector('[data-hatch-composer-root] textarea, [data-testid=\"chat-input\"], textarea, [contenteditable=\"true\"]')) + ':' + location.href"}), 8_000).await
     }
 
     pub async fn navigate(&self, tab: &str, url: &str) -> Result<Value> {
@@ -382,7 +417,12 @@ impl Browse {
 
     /// Relay / extension / browsers state for the console's status card.
     pub async fn status(&self) -> Value {
-        self.call("status", json!({}), 15_000).await.unwrap_or(Value::Null)
+        if let Some((at, v)) = self.status_cache.lock().as_ref() {
+            if at.elapsed() < Duration::from_secs(5) { return v.clone(); }
+        }
+        let v = self.call("status", json!({}), 15_000).await.unwrap_or(Value::Null);
+        *self.status_cache.lock() = Some((Instant::now(), v.clone()));
+        v
     }
 
     pub fn tabs_for_site(&self, site: &SiteId) -> Option<TabOpts> {
@@ -407,34 +447,6 @@ fn summarize_args(name: &str, args: &Value) -> String {
 
 fn dirs_home() -> std::path::PathBuf {
     std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(std::path::PathBuf::from).unwrap_or_default()
-}
-
-/// Wait for the page to show its composer. `probe_js` must return "<readyState>|<composer?>". Patient with a
-/// navigation still in flight and with a busy relay. Returns false only when the page has been complete without a
-/// composer for ~15 s, or after `timeout_ms`.
-pub async fn wait_composer(browse: &Browse, tab: &str, probe_js: &str, timeout_ms: u64) -> bool {
-    let t0 = Instant::now();
-    let mut complete_without: u64 = 0;
-    while t0.elapsed().as_millis() < u128::from(timeout_ms) {
-        let state = match browse.call("eval", json!({"tab":tab,"expression":probe_js}), 8_000).await {
-            Ok(v) => v.as_str().map(|s| s.to_string()).or_else(|| v.as_object().and_then(|o| o.get("value")).and_then(|x| x.as_str()).map(|s| s.to_string())).unwrap_or_default(),
-            Err(_) => "busy|".into(),
-        };
-        if state.ends_with("|true") {
-            return true;
-        }
-        let loading = state == "busy|" || !state.starts_with("complete");
-        if loading {
-            complete_without = 0;
-        } else {
-            complete_without += 1500;
-        }
-        if complete_without >= 15_000 {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-    }
-    false
 }
 
 pub fn tab_hung(e: &anyhow::Error) -> bool {

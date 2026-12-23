@@ -65,6 +65,8 @@ pub struct PageState {
     pub len: usize,
     pub busy: bool,
     pub approval: Option<ApprovalRequest>,
+    /// Transcript signature computed in the same eval (send confirmation used to pay a second eval for it).
+    pub sig: String,
 }
 
 /// What each site instance is doing right now (Activity).
@@ -110,6 +112,79 @@ pub struct TranscriptMessage {
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalRequest>,
+    /// Message shape for the console: "" = ordinary message, "card" = document card (hark summary/artifact),
+    /// "widget" = non-text card the console cannot render inline (muse/hark widget/letter/space iframe etc.),
+    /// degraded to a title placeholder. Choice/approval need no kind: the approval field already carries them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    /// Card/widget title (kind == "card" | "widget"); empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// Existing reactions on this message, as short display strings (e.g. "❤️", "👍 2"), muse only for now.
+    /// Wire name is `reactions`; omitted when empty so ordinary messages keep their old shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<String>,
+    /// Summary of the message this one replies to / quotes (plain text, truncated hub-side), when the page
+    /// marks one explicitly. Wire name is `replyTo` (camelCase like approval's fields); omitted when absent.
+    #[serde(default, rename = "replyTo", skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+}
+
+/// Kind whitelist for page-reported message shapes: anything else degrades to an ordinary message.
+pub fn clean_kind(kind: &str) -> String {
+    match kind.trim() {
+        "card" | "widget" => kind.trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Page-reported reactions are untrusted display strings: trim, unwrap tracker links, drop empties and
+/// duplicates, cap count and length so a misread container cannot flood the console.
+pub fn clean_reactions(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in raw {
+        let r: String = direct_links(r.trim()).chars().take(64).collect();
+        let r = r.trim().to_string();
+        if !r.is_empty() && !out.contains(&r) {
+            out.push(r);
+        }
+        if out.len() >= 12 {
+            break;
+        }
+    }
+    out
+}
+
+/// Quoted/replied-to summary: one line, tracker links unwrapped, truncated; empty means no quote.
+pub fn clean_reply_to(raw: Option<String>) -> Option<String> {
+    let s = raw?;
+    let s: String = direct_links(&s.split_whitespace().collect::<Vec<_>>().join(" ")).chars().take(300).collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Initial-read estimate of whether older history may exist beyond the rows already in the DOM. Neither site
+/// exposes a reliable "has older" flag, so this is a heuristic over the loaded row count and the transcript
+/// scroller's geometry (reported by the page script): no rows or no scroll overflow means everything fits;
+/// a handful of rows is below any plausible initial page batch, so it is the whole history; a batch-sized
+/// row count with overflow means older rows may still be unloaded. `load_older` + session::older give the
+/// exact answer once the user actually asks (no growth = no more), and the adapters remember an exhausted
+/// head row so this estimate does not resurrect "load more" afterwards.
+pub fn estimate_has_more_older(count: usize, scroll_top: f64, scroll_height: f64, client_height: f64) -> bool {
+    if count == 0 {
+        return false;
+    }
+    // No overflow: the whole transcript fits the viewport, there is nothing to scroll up into.
+    if scroll_height > 0.0 && client_height > 0.0 && scroll_height <= client_height + 4.0 {
+        return false;
+    }
+    // Below a plausible initial batch: assume the site handed us the whole history, wherever we are scrolled.
+    if count < 12 {
+        return false;
+    }
+    // Batch-sized and scrollable (scrolled down to the newest, or sitting at the top of a full batch).
+    // Unknown geometry (page script found no scroller) keeps the batch-size guess rather than hiding history.
+    scroll_height <= 0.0 || client_height <= 0.0 || scroll_top > 4.0 || scroll_height > client_height + 4.0
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

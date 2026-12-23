@@ -1,6 +1,7 @@
 //! muse.ai adapter — mirrors src/adapters/muse.ts. Page scripts come from page/muse/*.js and page/_shared/*.js.
-use crate::adapter::{AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
-use crate::browse::{ref_of, ref_of_re, tab_hung, wait_composer};
+use crate::adapter::{download_via_page, AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
+use crate::browse::{ref_of, ref_of_re, tab_hung};
+use crate::driver::wait_composer;
 use crate::types::*;
 use crate::adapter::Probe;
 use anyhow::{bail, Result};
@@ -21,6 +22,9 @@ pub struct MuseAdapter {
     thread_urls: Mutex<HashMap<String, String>>,
     ordinals: Mutex<HashMap<String, (String, usize)>>,
     baseline: Mutex<String>,
+    /// Head message ids (hash_id form) where load_older already proved there is no older history,
+    /// so read_transcript's estimate does not resurrect "load more" for that thread. Capped, oldest dropped.
+    older_exhausted: Mutex<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -56,6 +60,7 @@ struct StateRaw {
     typing: bool,
     statuses: Vec<String>,
     approval: Option<Value>,
+    #[serde(default)] sig: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -69,11 +74,15 @@ struct RawMsg {
     time: String,
     attachments: Vec<Value>,
     approval: Option<Value>,
+    #[serde(default)] kind: String,
+    #[serde(default)] title: String,
+    #[serde(default)] reactions: Vec<String>,
+    #[serde(default, rename = "replyTo")] reply_to: Option<String>,
 }
 
 impl MuseAdapter {
     pub fn new(ctx: AdapterContext) -> Arc<dyn SiteAdapter> {
-        Arc::new(MuseAdapter { ctx, pruned: std::sync::atomic::AtomicBool::new(false), thread_urls: Mutex::new(HashMap::new()), ordinals: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()) })
+        Arc::new(MuseAdapter { ctx, pruned: std::sync::atomic::AtomicBool::new(false), thread_urls: Mutex::new(HashMap::new()), ordinals: Mutex::new(HashMap::new()), baseline: Mutex::new(String::new()), older_exhausted: Mutex::new(Vec::new()) })
     }
     fn base(&self) -> Base<'_> {
         Base { ctx: &self.ctx, family: "muse" }
@@ -84,20 +93,29 @@ impl MuseAdapter {
     fn choices(&self) -> Result<Arc<String>> { self.base().page_raw("_shared/_choices") }
 
     async fn wait_composer(&self) -> Result<()> {
-        let b = self.base();
-        b.wait_for(|| async { Ok(ref_of(&self.ctx.browse.snapshot(&self.ctx.tab_id).await?, "textbox", "Message").is_some()) }, 30_000, false).await?;
+        // Eval poll instead of a full snapshot every 250 ms (the accessibility tree is the expensive call).
+        // Every ~5 s also try the old snapshot check, so a composer-selector change degrades to slow, not broken.
+        let tries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.base().wait_for(|| async {
+            let n = tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let hit = self.ctx.browse.eval(&self.ctx.tab_id, r#"!!document.querySelector('[data-hatch-composer-root] textarea, textarea[aria-label="Message"], [role="textbox"][aria-label="Message"]')"#).await.map(|v| v.as_bool().unwrap_or(false)).unwrap_or(false);
+            if hit { return Ok(true); }
+            if n % 20 == 0 { return Ok(ref_of(&self.ctx.browse.snapshot(&self.ctx.tab_id).await?, "textbox", "Message").is_some()); }
+            Ok(false)
+        }, 30_000, false).await?;
         Ok(())
     }
 
     async fn current_thread_name(&self) -> Result<Option<String>> {
-        let row = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const r = document.querySelector('[data-testid="hatch-thread-row"][aria-current="page"], [data-testid="hatch-thread-row"][current="page"]'); if (!r) return ''; const t = r.querySelector('[title]'); return t ? (t.getAttribute('title') || '') : ''; })()"#).await.unwrap_or(Value::Null);
+        let row = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const r = document.querySelector('[data-testid="hatch-thread-row"][aria-current="page"], [data-testid="hatch-thread-row"][current="page"], [data-testid="hatch-thread-row"][aria-selected="true"]'); if (!r) return ''; const t = r.querySelector('[title]'); const a = t ? (t.getAttribute('title') || '').trim() : ''; return a || (r.textContent || '').replace(/\s+/g, ' ').trim(); })()"#).await.unwrap_or(Value::Null);
         let row = row.as_str().unwrap_or("").trim().to_string();
         if !row.is_empty() { return Ok(Some(row)); }
         let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await.unwrap_or_default();
         let url = self.base().url().await.unwrap_or_default();
         static H1: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "([^"]+)" \[level=1\]"#).unwrap());
         static H2: once_cell::sync::Lazy<Regex> = once_cell::sync::Lazy::new(|| Regex::new(r#"heading "([^"]+)" \[level=2\]"#).unwrap());
-        Ok(H1.captures(&o).or_else(|| H2.captures(&o)).map(|c| c[1].to_string()).or(if url.is_empty() { None } else { Some(url) }))
+        let _ = url;
+        Ok(H1.captures(&o).or_else(|| H2.captures(&o)).map(|c| c[1].to_string()))
     }
 
     async fn last_user_id(&self) -> String {
@@ -203,8 +221,11 @@ impl MuseAdapter {
             r#"(() => {{
       {CHOICES}
       const kids = messageRows();
-      const parts = kids.map((k) => {{ const t = textOf(k); const cards = k.getAttribute('data-message-role') === 'user' ? [...k.querySelectorAll('button[aria-label][class*="hatch-chat-groupable-bubble"]')] : []; const labels = cards.map((x) => x.getAttribute('aria-label') || '').filter(Boolean).join(' '); return labels ? t + ' ' + labels : t; }});
-      const raw = parts.join(' ');
+      // Incremental: textOf() walks every text node of a row, so only materialize rows we actually inspect —
+      // user rows scanning backwards from the tail (stopping at the match) plus the reply rows after it.
+      // A long transcript used to pay a full text extraction of every message on every tracker poll.
+      const parts = new Array(kids.length);
+      const part = (i) => {{ if (parts[i] === undefined) {{ const k = kids[i]; const t = textOf(k); const cards = k.getAttribute('data-message-role') === 'user' ? [...k.querySelectorAll('button[aria-label][class*="hatch-chat-groupable-bubble"]')] : []; const labels = cards.map((x) => x.getAttribute('aria-label') || '').filter(Boolean).join(' '); parts[i] = labels ? t + ' ' + labels : t; }} return parts[i]; }};
       const tokens = {USER}.replace(/\s+/g, ' ').trim().split(' ');
       const isUser = (k) => k.getAttribute('data-message-role') === 'user' || /(^|\s)You:/.test(k.textContent || '');
       let start = 0;
@@ -212,13 +233,16 @@ impl MuseAdapter {
       if (base) {{ const bi = kids.findIndex((k) => k.getAttribute('data-message-id') === base); start = bi >= 0 ? bi + 1 : 0; }}
       let sawUser = false;
       let after = '';
+      // len = matched user row + reply segment only (was: whole transcript). wait_reply only compares it for
+      // stability across polls, and the tail segment is exactly what grows while the reply streams.
+      let len = 0;
       for (let i = kids.length - 1; i >= start; i--) {{
         if (!isUser(kids[i])) continue;
         let pos = 0;
         let end = tokens.every((t) => !t) ? 0 : -1;
         for (const tk of tokens) {{
           if (!tk) continue;
-          const at = parts[i].indexOf(tk, pos);
+          const at = part(i).indexOf(tk, pos);
           if (at < 0) {{ end = -1; break; }}
           pos = at + tk.length;
           end = pos;
@@ -226,17 +250,20 @@ impl MuseAdapter {
         if (end < 0) continue;
         sawUser = true;
         const rest = [];
-        for (let j = i + 1; j < kids.length && !isUser(kids[j]); j++) rest.push(parts[j]);
+        len = part(i).length;
+        for (let j = i + 1; j < kids.length && !isUser(kids[j]); j++) {{ rest.push(part(j)); len += part(j).length; }}
         after = rest.filter((x) => x && x.trim()).join(' ');
         break;
       }}
+      // Same value signature() returns, computed here so send confirmation needs one eval, not two.
+      const sig = (() => {{ if (!document.querySelector('[role=log]')) return ''; const h = (str) => {{ let x = 2166136261; for (let i = 0; i < str.length; i++) {{ x ^= str.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; }} return x.toString(36); }}; const tail = kids.slice(-3).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim()).join(String.fromCharCode(1)); const last = kids[kids.length - 1]; return kids.length + '|' + h(tail) + '|' + (last ? (last.getAttribute('data-message-id') || '') : ''); }})();
       const stop = [...document.querySelectorAll('button')].some(b => /^(stop|cancel|stop generating|stop response|stop streaming)\b/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
       const typing = !!document.querySelector('[data-testid="hatch-chat-typing-indicator"]');
       const stEls = [...document.querySelectorAll('[role=status]')].filter((s) => s.getAttribute('data-hatch-connection-status-announcer') !== 'true');
       const statuses = stEls.map(s => (s.textContent || '').trim()).filter(t => t && !/^loading (side chats|options|attachment|formatted message)/i.test(t));
       const loadingOptions = stEls.some((s) => /^loading options/i.test((s.textContent || '').trim()));
       const approval = stop || typing || loadingOptions ? null : openChoice();
-      return JSON.stringify({{ url: location.href, len: raw.length, sawUser, after, stop, typing, statuses, approval }});
+      return JSON.stringify({{ url: location.href, len, sawUser, after, stop, typing, statuses, approval, sig }});
     }})()"#,
             CHOICES = choices,
             USER = json!(user_text),
@@ -261,9 +288,19 @@ impl SiteAdapter for MuseAdapter {
             let n = self.ctx.browse.prune_duplicates(&self.ctx.tab_id, self.ctx.browser.as_deref(), "muse.ai", &self.ctx.group).await.unwrap_or(0);
             if n > 0 { (self.ctx.log)(format!("{}: closed {n} duplicate tab(s) in {}", self.ctx.site, self.ctx.browser.as_deref().unwrap_or("the browser"))); }
         }
+        // Wake probe: a tab used before but now unresponsive (discarded/frozen by the browser, renderer hung)
+        // would otherwise burn the whole 45 s + reload + 30 s chain below. One 8 s ping up front; on failure
+        // reopen the tab immediately and go straight to the shorter composer wait. A never-used tab skips the
+        // probe (ensure_tab creates it fresh).
+        let mut reopened = false;
+        if self.ctx.browse.last_call(&self.ctx.tab_id).is_some() && self.ctx.browse.ping(&self.ctx.tab_id).await.is_err() {
+            (self.ctx.log)(format!("{}: wake probe failed, reopening tab", self.ctx.site));
+            self.ctx.browse.reopen(opts.clone()).await?;
+            reopened = true;
+        }
         self.ctx.browse.ensure_tab(opts.clone()).await?;
         Self::require_layout(&self, &self.ctx, opts.clone()).await?;
-        if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, 45_000).await {
+        if !wait_composer(&self.ctx.browse, &self.ctx.tab_id, PROBE, if reopened { 30_000 } else { 45_000 }).await {
             // A thread that is archived (or otherwise read-only) renders without a composer, and a reload cannot
             // fix that: go back to Main chat so the next action has a usable page.
             if self.base().url().await?.contains("/thread/") {
@@ -388,42 +425,71 @@ impl SiteAdapter for MuseAdapter {
             self.thread_urls.lock().insert(task.name.clone(), u.clone());
             return Ok(());
         }
-        // Open by clicking the sidebar row. The synthetic click is reliable on a settled page (8/8 by hand) but the
-        // hub clicks right after ensure_ready/panel_outline, while the sidebar may still be hydrating: the click can
-        // land on a stale element and muse ignores it. So: click, wait up to 3 s for the URL to change to a thread,
-        // and verify the ACTIVE row carries this task's name — else click again (3 attempts).
+        // Open by clicking the sidebar row, in escalating layers (a real case: synthetic clicks on "runner"
+        // were ignored 3x — isTrusted=false events, a click point at the row's top edge under a hover layer,
+        // or the handler living on an inner button/link can each cause that):
+        //   1. synthetic Pointer/Mouse events on the row (fast, usually works on a settled page);
+        //   2. trusted click via browse.click(ref) (CDP input events; ref from a fresh panel_outline);
+        //   3. navigate the row's /thread/ href if it has one, else synthetic click on its clickable child
+        //      at the row centre.
+        // Success = the ACTIVE row carries this name (URL may rightly not change if we were already there),
+        // or the URL moved to a new thread while the active name is unreadable.
         let base = self.name_parts(&task.name).0;
-        // Already showing this thread? Then there is nothing to click (and the loop below would wait 3×3 s on a
-        // URL that rightly never changes).
-        if let Some(active) = self.current_thread_name().await.ok().flatten() { if self.name_parts(&active).0 == base || active == task.name { let u = self.base().url().await?; if u.contains("/thread/") { self.thread_urls.lock().insert(task.name.clone(), u); return Ok(()); } } }
+        let matches = |active: &Option<String>| active.as_deref().map(|a| self.name_parts(a).0 == base || a == task.name).unwrap_or(false);
+        if matches(&self.current_thread_name().await.ok().flatten()) { let u = self.base().url().await?; if u.contains("/thread/") { self.thread_urls.lock().insert(task.name.clone(), u); return Ok(()); } }
         let mut url = String::new();
+        let mut verified = false;
         for attempt in 0..3 {
             let before = self.base().url().await.unwrap_or_default();
             let o = self.panel_outline().await?;
             let r = self.side_chat_ref(&o, &task.name);
             let (b, i, _) = self.name_parts(&task.name);
-            let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i}).to_string())])?;
-            let mut opened = Value::Null;
-            for k in 0..8 {
-                opened = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?;
-                if opened.as_str() == Some("ok") { break; }
-                if k < 7 { tokio::time::sleep(std::time::Duration::from_millis(400)).await; }
+            let eval_mode = |mode: &str| { let js = self.base().page("open_side_chat", &[("nameParts_task_name", json!({"base": b, "index": i, "mode": mode}).to_string())]); async move { let js = js?; let v = self.ctx.browse.eval(&self.ctx.tab_id, &js).await?; Ok::<Value, anyhow::Error>(serde_json::from_str(v.as_str().unwrap_or("{}")).unwrap_or(Value::Null)) } };
+            let mut diag = String::new();
+            let mut acted = false;
+            if attempt == 1 {
+                if let Ok(d) = eval_mode("probe").await { diag = format!("rect={} hit={} active=\"{}\" {}", d["rect"], d["hit"].as_str().unwrap_or("?"), d["active"].as_str().unwrap_or(""), d["href"].as_str().unwrap_or("")); }
+                // Trusted click; a stale ref gets one fresh outline + retry before giving up on this layer.
+                let mut target = r.clone();
+                for k in 0..2 {
+                    let Some(t) = target.clone() else { break };
+                    match self.ctx.browse.click(&self.ctx.tab_id, &t).await {
+                        Ok(_) => { acted = true; break; }
+                        Err(e) => { (self.ctx.log)(format!("open by name: trusted click failed for \"{}\" ({e})", task.name)); if k == 0 { let o2 = self.panel_outline().await?; target = self.side_chat_ref(&o2, &task.name); } }
+                    }
+                }
             }
-            if opened.as_str() != Some("ok") || r.is_none() {
-                let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
-                (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
-                bail!("muse: side chat \"{}\" not found", task.name);
+            if !acted {
+                let mode = if attempt == 2 { "child" } else { "row" };
+                let mut opened = Value::Null;
+                for k in 0..8 {
+                    opened = eval_mode(mode).await?;
+                    if opened["status"].as_str() != Some("none") { break; }
+                    if k < 7 { tokio::time::sleep(std::time::Duration::from_millis(400)).await; }
+                }
+                diag = format!("rect={} hit={} active=\"{}\" {}", opened["rect"], opened["hit"].as_str().unwrap_or("?"), opened["active"].as_str().unwrap_or(""), if opened["href"].as_str().map(|h| !h.is_empty()).unwrap_or(false) { "thread-link" } else { "" });
+                match opened["status"].as_str() {
+                    Some("ok") => acted = true,
+                    Some("href") => { let href = opened["href"].as_str().unwrap_or_default().to_string(); self.ctx.browse.navigate(&self.ctx.tab_id, &href).await?; acted = true; }
+                    _ => {
+                        let dom = self.ctx.browse.eval(&self.ctx.tab_id, "JSON.stringify({n: document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length, first: (document.querySelector('[data-testid=\"hatch-thread-row\"] [title]')||{getAttribute:()=>''}).getAttribute('title')||'', url: location.href})").await.unwrap_or(Value::Null);
+                        (self.ctx.log)(format!("muse open \"{}\": eval={opened:?} ref={r:?} dom={dom:?}", task.name));
+                        bail!("muse: side chat \"{}\" not found", task.name);
+                    }
+                }
             }
             self.base().wait_for(|| async { let u = self.base().url().await?; Ok(u.contains("/thread/") && u != before) }, 2_000, true).await?;
             url = self.base().url().await?;
-            if !url.contains("/thread/") || url == before { (self.ctx.log)(format!("open by name: click ignored for \"{}\" (attempt {}), still at {}", task.name, attempt + 1, &url[..url.len().min(50)])); continue; }
-            // Verify we are on the RIGHT thread: the active sidebar row must carry this name.
-            let active = self.current_thread_name().await.unwrap_or_default();
-            let active_base = active.as_deref().map(|a| self.name_parts(a).0).unwrap_or_default();
-            if active_base == base || active.as_deref() == Some(task.name.as_str()) { break; }
-            (self.ctx.log)(format!("open by name: landed on \"{}\" instead of \"{}\" (attempt {}), retrying", active.unwrap_or_default(), task.name, attempt + 1));
+            let active = self.current_thread_name().await.ok().flatten();
+            if url.contains("/thread/") && matches(&active) { verified = true; break; }
+            if !url.contains("/thread/") || url == before {
+                (self.ctx.log)(format!("open by name: click ignored for \"{}\" (attempt {}, layer {}), still at {} [{diag}]", task.name, attempt + 1, attempt + 1, &url[..url.len().min(50)]));
+                continue;
+            }
+            if active.as_deref().map(|a| a.trim().is_empty()).unwrap_or(true) { verified = true; break; }
+            (self.ctx.log)(format!("open by name: landed on \"{}\" instead of \"{}\" (attempt {}), retrying [{diag}]", active.unwrap_or_default(), task.name, attempt + 1));
         }
-        if !url.contains("/thread/") { bail!("muse: could not open side chat \"{}\" (the sidebar click was ignored 3 times)", task.name); }
+        if !verified || !url.contains("/thread/") { bail!("muse: could not open side chat \"{}\" (sidebar click ignored through all 3 layers)", task.name); }
         self.thread_urls.lock().insert(task.name.clone(), url);
         Ok(())
     }
@@ -434,19 +500,29 @@ impl SiteAdapter for MuseAdapter {
         if text.trim().is_empty() {
             // Attachments only: muse shows a "Send" button once the composer has content.
             let id = self.last_user_id().await; *self.baseline.lock() = id;
+            let before = self.signature().await.unwrap_or_default();
             let clicked = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const b = document.querySelector('button[aria-label="Send"]'); if (!b || b.disabled) return 'no-send'; b.click(); return 'ok'; })()"#).await?;
             if clicked.as_str() != Some("ok") { bail!("muse: \"Send\" button not available"); }
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            // Wait for the user row to land (signature / last user id changes) instead of a fixed 1.5 s sleep;
+            // soft: on timeout keep the old behaviour and let wait_reply judge.
+            let base_id = self.baseline.lock().clone();
+            let _ = self.base().wait_for(|| async { Ok(self.signature().await.unwrap_or_default() != before || self.last_user_id().await != base_id) }, 3_000, true).await;
             return Ok(());
         }
         self.wait_composer().await?;
         let before = self.signature().await.unwrap_or_default();
         let id = self.last_user_id().await; *self.baseline.lock() = id;
         for _ in 0..2 {
-            let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
-            let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") };
-            self.ctx.browse.fill_submit(&self.ctx.tab_id, &r, text, true).await?;
-            let ok = self.base().wait_for(|| async { let sig = self.signature().await?; let st = self.read_state(text).await?; Ok(sig != before && st.saw_user) }, 8_000, true).await?;
+            // Selector fill first (no snapshot); snapshot+ref only if the relay rejects the selector form.
+            // On a selector error, check the page really lacks the message before refilling (no duplicates).
+            if self.ctx.browse.fill_submit_selector(&self.ctx.tab_id, "[data-hatch-composer-root] textarea", text, true).await.is_err()
+                && !self.read_state(text).await.map(|r| r.saw_user).unwrap_or(true) {
+                let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?;
+                let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") };
+                self.ctx.browse.fill_submit(&self.ctx.tab_id, &r, text, true).await?;
+            }
+            // One eval per poll: read_state now carries the signature too.
+            let ok = self.base().wait_for(|| async { let st = self.read_state(text).await?; Ok(st.sig != before && st.saw_user) }, 8_000, true).await?;
             if ok { return Ok(()); }
             tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             // A second fill would post the text a second time: only retry when the page really lacks it.
@@ -465,6 +541,7 @@ impl SiteAdapter for MuseAdapter {
             len: r.len + usize::from(r.stop) + r.statuses.len(),
             busy: r.stop || r.typing || !r.statuses.is_empty(),
             approval,
+            sig: r.sig,
         })
     }
 
@@ -507,15 +584,33 @@ impl SiteAdapter for MuseAdapter {
             // content hash only for layouts without it.
             let id = if m.mid.is_empty() { hash_id(&format!("{}|{}|{}|{}|{}", m.role, date, time, text, attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(","))) } else { hash_id(&m.mid) };
             let approval = m.approval.and_then(|v| serde_json::from_value::<ApprovalRequest>(v).ok());
-            TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval }
-        }).collect();
-        Ok(Transcript { messages, has_more_older: true })
+            let kind = clean_kind(&m.kind);
+            let title = if kind.is_empty() { String::new() } else { direct_links(m.title.trim()) };
+            TranscriptMessage { id, role: m.role, text, html, time, date, ts, attachments, approval, kind, title, reactions: clean_reactions(m.reactions), reply_to: clean_reply_to(m.reply_to) }
+        }).collect::<Vec<_>>();
+        // Estimate, not a constant: row count + scroller geometry from the page script, unless load_older
+        // already proved this head row has nothing older behind it.
+        let metric = |k: &str| parsed.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let exhausted = messages.first().map(|m| self.older_exhausted.lock().contains(&m.id)).unwrap_or(false);
+        let has_more_older = !exhausted && estimate_has_more_older(messages.len(), metric("scrollTop"), metric("scrollHeight"), metric("clientHeight"));
+        Ok(Transcript { messages, has_more_older })
     }
 
-    async fn load_older(&self) -> Result<()> {
+    async fn load_older(&self) -> Result<bool> {
+        let before = self.signature().await.unwrap_or_default();
+        // Head row's native id, to remember exhaustion against (read_transcript compares hash_id of it).
+        let head = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return ''; const r = [...log.children].find((k) => k.getAttribute('data-message-role') === 'user' || k.getAttribute('data-message-role') === 'assistant'); return r ? (r.getAttribute('data-message-id') || '') : ''; })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default();
         self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const log = document.querySelector('[role=log]'); if (!log) return 'none'; let s = log; while (s && s !== document.body) { const oy = getComputedStyle(s).overflowY; if ((oy === 'auto' || oy === 'scroll') && s.scrollHeight > s.clientHeight) break; s = s.parentElement; } s = s && s !== document.body ? s : log; s.scrollTop = 0; s.dispatchEvent(new Event('scroll', { bubbles: true })); return 'ok'; })()"#).await?;
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-        Ok(())
+        // Poll (250 ms, cap 2.5 s) for the row set to change instead of always sleeping the full 2.5 s;
+        // no change by the cap = no older history (or it loads slower than the cap, same as before).
+        let changed = self.base().wait_for(|| async { Ok(self.signature().await.unwrap_or_default() != before) }, 2_500, true).await.unwrap_or(false);
+        if !changed && !head.is_empty() {
+            let mut ex = self.older_exhausted.lock();
+            let hid = hash_id(&head);
+            if !ex.contains(&hid) { ex.push(hid); }
+            while ex.len() > 32 { ex.remove(0); }
+        }
+        Ok(changed)
     }
 
     async fn shows_task(&self, task: &Task) -> Result<bool> {
@@ -531,11 +626,15 @@ impl SiteAdapter for MuseAdapter {
     async fn download_attachment(&self, task: &Task, attachment_name: &str) -> Result<DownloadedFile> {
         self.ensure_ready().await?;
         if !self.shows_task(task).await? { self.open_task(task).await?; }
-        // Phase 1..3 are a page-side blob capture streamed through postMessage (muse.ts). The console proxies the
-        // file; this port keeps the same page scripts via a dedicated file.
-        let js = self.base().page("download_hook", &[("PICK", String::new()), ("attachmentName", json!(attachment_name).to_string())]).ok();
-        let _ = js;
-        bail!("muse: attachment download is not ported yet")
+        download_via_page(&self.ctx, attachment_name).await
+    }
+
+    async fn stop(&self) -> Result<()> {
+        // Bare eval, no lock/navigation (see trait): click the same Stop/Cancel button activity() watches for.
+        // Prefer an explicit stop-generating label over a generic Cancel (a dialog's Cancel is not a stop).
+        let clicked = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const btns = [...document.querySelectorAll('button')].filter((b) => !b.disabled); const label = (b) => (b.getAttribute('aria-label') || b.textContent || '').trim(); const b = btns.find((x) => /^stop( generating| response| streaming)?\b/i.test(label(x))) || btns.find((x) => /^cancel\b/i.test(label(x)) && !x.closest('[role="dialog"], [aria-modal="true"]')); if (!b) return 'none'; b.click(); return 'ok'; })()"#).await?;
+        if clicked.as_str() != Some("ok") { bail!("muse: 没有正在生成的回复可停止"); }
+        Ok(())
     }
 
     async fn upload_files(&self, task: &Task, paths: &[String]) -> Result<()> {
@@ -568,7 +667,8 @@ impl SiteAdapter for MuseAdapter {
         let state = Arc::new(|| async { self.ctx.browse.eval(&self.ctx.tab_id, &in_group(&format!("const i = choiceInfo(g); return i ? (i.selected || '') + '|' + i.pending : 'gone';"))).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default() });
         let took = |ms: u64| { let state = state.clone(); let label = label.clone(); async move { self.base().wait_for(move || { let state = state.clone(); let label = label.clone(); async move { Ok(state().await.starts_with(&format!("{label}|false"))) } }, ms, true).await } };
         let composer = || async { self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const tb = document.querySelector('[role="textbox"], textarea, [contenteditable="true"]'); return tb ? (tb.value ?? tb.innerText ?? '').replace(/\s+/g, ' ').trim() : ''; })()"#).await.map(|v| v.as_str().unwrap_or("").to_string()).unwrap_or_default() };
-        let submit = || async { let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?; let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") }; self.ctx.browse.press(&self.ctx.tab_id, &r, "Enter").await?; Ok(()) };
+        // press() already accepts a selector target; snapshot+ref only as fallback.
+        let submit = || async { if self.ctx.browse.press(&self.ctx.tab_id, "[data-hatch-composer-root] textarea", "Enter").await.is_ok() { return Ok(()); } let o = self.ctx.browse.snapshot(&self.ctx.tab_id).await?; let Some(r) = ref_of(&o, "textbox", "Message") else { bail!("muse: composer textbox \"Message\" not found") }; self.ctx.browse.press(&self.ctx.tab_id, &r, "Enter").await?; Ok(()) };
         // Plain React buttons take a DOM click; a trusted click through a snapshot ref is the fallback.
         let clicked = self.ctx.browse.eval(&self.ctx.tab_id, &in_group(&format!("const b = [...g.querySelectorAll('button')].find((x) => isChoice(x) && (x.textContent || '').replace(/\\s+/g, ' ').trim() === {lbl}); if (!b) return 'no'; b.scrollIntoView({{ block: 'center' }}); b.click(); return 'ok';", lbl = json!(label)))).await?;
         if clicked.as_str() == Some("ok") {
@@ -595,7 +695,33 @@ impl SiteAdapter for MuseAdapter {
         Ok(vec![direct_links(&clean_text(tail.as_str().unwrap_or("")))])
     }
 
-    fn caps(&self) -> Caps { Caps { rename: true, archive: true, unarchive: true, del: true } }
+    fn caps(&self) -> Caps { Caps { create: true, stop: true, rename: true, archive: true, unarchive: true, del: true } }
+
+    async fn create_task(&self, first_text: &str) -> Result<Task> {
+        self.ensure_ready().await?;
+        self.panel_outline().await?;
+        let before_url = self.base().url().await.unwrap_or_default();
+        let before_rows = self.ctx.browse.eval(&self.ctx.tab_id, "document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length").await.map(|v| v.as_f64().unwrap_or(0.0) as usize).unwrap_or(0);
+        let before_name = self.current_thread_name().await.ok().flatten().unwrap_or_default();
+        // Mark the button, then real-click it (same pattern as unarchive's Side chat options).
+        let marked = self.ctx.browse.eval(&self.ctx.tab_id, r#"(() => { const b = [...document.querySelectorAll('button')].find((x) => /^New side chat$/i.test((x.getAttribute('aria-label') || x.textContent || '').trim())); if (!b) return 'no'; b.setAttribute('data-ab-new', '1'); return 'ok'; })()"#).await?;
+        if marked.as_str() != Some("ok") { bail!("muse: 没有「New side chat」按钮（侧栏未展开或页面未渲染）"); }
+        self.ctx.browse.click(&self.ctx.tab_id, "[data-ab-new=\"1\"]").await?;
+        // A fresh side chat shows an empty composer; URL may stay on HOME until the first message,
+        // so accept any of: URL changed, a new thread row appeared, or the current row changed.
+        let ready = self.base().wait_for(|| async {
+            let url = self.base().url().await.unwrap_or_default();
+            let rows = self.ctx.browse.eval(&self.ctx.tab_id, "document.querySelectorAll('[data-testid=\"hatch-thread-row\"]').length").await.map(|v| v.as_f64().unwrap_or(0.0) as usize).unwrap_or(0);
+            let name = self.current_thread_name().await.ok().flatten().unwrap_or_default();
+            Ok(url != before_url || rows > before_rows || (!name.is_empty() && name != before_name))
+        }, 10_000, true).await?;
+        self.wait_composer().await?;
+        if !ready { bail!("muse: 点了「New side chat」但页面没有变化（URL/会话行/当前会话均未变）"); }
+        // Contract choice: a non-empty name is sent as the first message (which also gives the thread its
+        // URL/title); empty keeps the old behaviour — an empty side chat the console then writes into.
+        if !first_text.trim().is_empty() { self.send(first_text.trim()).await?; }
+        self.current_task().await?.ok_or_else(|| anyhow::anyhow!("muse: 新建后读不到当前会话"))
+    }
 
     async fn rename_task(&self, task: &Task, name: &str) -> Result<()> {
         let want = name.trim();

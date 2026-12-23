@@ -1,4 +1,5 @@
 (() => {
+          {{=RICH}}
           // Project pages keep several transcript panes mounted (main chat + other projects) with identical
           // rectangles; the active one is whatever is hit at the centre of that rectangle.
           const pickScroller = () => {
@@ -30,6 +31,28 @@
             return m ? { time: m[1], iso } : t ? { time: t, iso } : {};
           };
           const msgs = []; let date = '';
+          const __clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+          // Non-text cards (widget/letter/space), same conservative rule as muse: an explicit iframe or
+          // widget/letter/space testid segment, or a large mounted bubble with almost no text and no
+          // attachments. Summary/artifact cards and approvals are handled separately and never reach here;
+          // substantial text alongside an embed stays an ordinary message.
+          const widgetOf = (el, text, hasMedia) => {
+            let explicit = null;
+            for (const n of el.querySelectorAll('iframe, [data-testid]')) {
+              const tid = n.getAttribute('data-testid') || '';
+              if (n.tagName === 'IFRAME' || /(^|[-_])(widget|letter|space)([-_]|$)/i.test(tid)) { explicit = n; break; }
+            }
+            const bubble = el.querySelector('[data-testid="message-bubble"]') || el;
+            const r = bubble.getBoundingClientRect();
+            const big = r.height >= 120 && r.width >= 200;
+            if (!explicit && !(big && text.length < 20 && !hasMedia)) return null;
+            if (explicit && text.length >= 400) return null;
+            const heading = el.querySelector('h1, h2, h3');
+            const cands = [explicit && explicit.getAttribute('aria-label'), explicit && explicit.getAttribute('title'), heading && heading.textContent, (text || '').split('\n')[0]];
+            let title = '';
+            for (const c of cands) { const t = __clean(c); if (t.length >= 2 && t.length <= 120) { title = t; break; } }
+            return { title: title || '交互卡片' };
+          };
           for (const row of content.children) {
             if (!row.classList.contains('_1rkfhlb6')) continue;
             const msgEl = row.querySelector('._1rkfhlbf');
@@ -42,32 +65,20 @@
             const ts = parseTs(tsEl);
             const attachments = [];
             for (const b of msgEl.querySelectorAll('button')) { const l = (b.getAttribute('aria-label') || b.textContent || '').trim(); const mm = /^Open preview for (.+)$/.exec(l); if (mm) attachments.push({ name: mm[1], kind: 'file' }); }
+            for (const im of msgEl.querySelectorAll('img')) {
+              const src = im.getAttribute('src') || '';
+              if (!/^(blob:|https?:|data:)/.test(src) || !(im.naturalWidth > 24)) continue;
+              const att = { name: im.getAttribute('alt') || 'image', kind: 'image', href: src };
+              const thumb = thumbOf(im); if (thumb) att.thumb = thumb;
+              attachments.push(att);
+            }
             // Links stay in the message itself (see html below), as hark shows them; no separate link row.
             // Summary cards (artifact: title + markdown preview) carry no message-text; the preview is the message.
             // Summary cards (artifact: title + markdown preview) carry no message-text; the preview is the message.
             // Its rendered markdown is kept as sanitized HTML (whitelisted tags only) so the console can show it formatted.
             let summaryText = '';
             let summaryHtml = '';
-            const drop = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'NOSCRIPT', 'SVG', 'MATH', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SELECT', 'VIDEO', 'AUDIO', 'IMG']);
-            const allow = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'UL', 'OL', 'LI', 'STRONG', 'EM', 'B', 'I', 'U', 'S', 'DEL', 'CODE', 'PRE', 'BLOCKQUOTE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'BR', 'HR', 'A', 'SPAN']);
-            const sanitize = (root) => {
-              const walk = (el) => {
-                for (const child of Array.from(el.children)) {
-                  if (drop.has(child.tagName)) { child.remove(); continue; }
-                  if (!allow.has(child.tagName)) { child.replaceWith(...Array.from(child.childNodes)); walk(el); return; }
-                  for (const attr of Array.from(child.attributes)) {
-                    const n = attr.name.toLowerCase();
-                    if (n === 'href') { if (!(attr.value.startsWith('http://') || attr.value.startsWith('https://'))) child.removeAttribute('href'); }
-                    else if (n === 'class' && (child.tagName === 'CODE' || child.tagName === 'PRE')) { const keep = attr.value.split(/\s+/).filter((x) => x.startsWith('language-') || x.startsWith('lang-')).join(' '); if (keep) child.setAttribute('class', keep); else child.removeAttribute('class'); }
-                    else if (n === 'title' || n === 'start') { /* keep */ }
-                    else child.removeAttribute(attr.name);
-                  }
-                  walk(child);
-                }
-              };
-              walk(root);
-              return root.innerHTML;
-            };
+            let cardTitle = '';
             // Table cards ("16 封未读邮件"): the body is a CSS grid of spans, not a <table>; rebuild one so the
             // console shows rows and columns. Cells carry data-column, in row-major order; the column count is in the
             // grid's style (--x: repeat(N, auto)); the first row is the header.
@@ -89,20 +100,20 @@
               const title = (c.querySelector('[data-testid="card-title-stack"]') ? c.querySelector('[data-testid="card-title-stack"]').textContent : c.querySelector('p') ? c.querySelector('p').textContent : '').trim();
               const tc = c.matches('[data-testid="table-card"]') ? c : c.querySelector('[data-testid="table-card"]');
               if (tc) {
-                const tmp = document.createElement('div'); tmp.innerHTML = tableCardHtml(tc);
-                summaryHtml = sanitize(tmp);
+                summaryHtml = sanitizeCached(tableCardHtml(tc)).html;
                 const txt = document.createElement('div'); txt.innerHTML = summaryHtml;
                 summaryText = txt.innerHTML.replace(/<\/(t[dh])>/gi, '\t').replace(/<\/tr>/gi, '\n').replace(/<\/(p|h[1-6]|li|pre|blockquote|div)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n');
                 const holder = document.createElement('div'); holder.innerHTML = summaryText; summaryText = holder.textContent.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
               }
               const pv = c.querySelector('[data-testid="summary-preview"]');
+              if (!cardTitle && pv) { const h = pv.querySelector('h1, h2, h3'); if (h) cardTitle = (h.textContent || '').replace(/\s+/g, ' ').trim(); }
               if (pv) {
-                const tmp = document.createElement('div'); tmp.innerHTML = pv.innerHTML;
-                summaryHtml = sanitize(tmp);
+                summaryHtml = sanitizeCached(pv.innerHTML).html;
                 const txt = document.createElement('div'); txt.innerHTML = summaryHtml;
                 summaryText = txt.innerHTML.replace(/<\/(td|th)>/gi, '\t').replace(/<\/(p|h[1-6]|li|pre|blockquote|tr|div)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n');
                 const holder = document.createElement('div'); holder.innerHTML = summaryText; summaryText = holder.textContent.replace(/\n{3,}/g, '\n\n').trim();
               }
+              if (!cardTitle) cardTitle = title;
               attachments.push({ name: title, kind: 'card', href: '/api/messages/' + (msgEl.getAttribute('data-message-id') || '') + '/pdf' });
             }
             // "ask" rows are authorization requests: the row text is the question, its buttons the answers.
@@ -120,8 +131,12 @@
             // message-text is rendered markdown (P / A / CODE …): ship it as sanitized html so links are clickable in
             // the console; text stays the plain-text rendering for notifications and the IM channels.
             let textHtml;
-            if (textEl) { const tmp = document.createElement('div'); tmp.innerHTML = textEl.innerHTML; textHtml = sanitize(tmp); }
-            msgs.push({ role: user ? 'user' : 'assistant', text: textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText), html: textHtml || (textEl || !summaryHtml ? undefined : summaryHtml), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval, mid: (bubble && bubble.getAttribute('data-bubble-id')) || '' });
+            if (textEl) textHtml = sanitizeCached(textEl.innerHTML).html;
+            { const seenAtt = new Set(); for (let i = attachments.length - 1; i >= 0; i--) { if (seenAtt.has(attachments[i].name)) attachments.splice(i, 1); else seenAtt.add(attachments[i].name); } }
+            const bodyText = textEl ? textEl.textContent.trim() : (approval ? approval.summary || '请求授权' : summaryText);
+            const widget = (!approval && !summaryHtml) ? widgetOf(msgEl, bodyText, attachments.length > 0) : null;
+            msgs.push({ role: user ? 'user' : 'assistant', text: widget && !bodyText ? widget.title : bodyText, html: widget ? undefined : (textHtml || (textEl || !summaryHtml ? undefined : summaryHtml)), time: ts.time || '', date: date || ts.date || '', epoch: ts.iso ? Date.parse(ts.iso) : undefined, attachments, approval, kind: widget ? 'widget' : ((!textEl && summaryHtml) ? 'card' : undefined), title: widget ? widget.title : ((!textEl && summaryHtml && cardTitle) ? cardTitle : undefined), mid: (bubble && bubble.getAttribute('data-bubble-id')) || '' });
           }
-          return JSON.stringify({ messages: msgs });
+          // Scroller geometry for the hub's has-more-older estimate (adapter layer).
+          return JSON.stringify({ messages: msgs, scrollTop: scroller ? scroller.scrollTop : 0, scrollHeight: scroller ? scroller.scrollHeight : 0, clientHeight: scroller ? scroller.clientHeight : 0 });
         })()

@@ -1,6 +1,6 @@
 //! SiteAdapter trait — mirrors src/adapters/types.ts SiteAdapter. muse and hark implement it; the page scripts
 //! they send come from page/<family>/*.js (shared with the Node hub).
-use crate::browse::Browse;
+use crate::driver::Driver;
 use crate::pages::Pages;
 use crate::types::*;
 use anyhow::{bail, Result};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AdapterContext {
-    pub browse: Arc<Browse>,
+    pub browse: Arc<Driver>,
     pub pages: Arc<Pages>,
     pub group: String,
     pub browser: Option<String>,
@@ -72,7 +72,9 @@ pub trait SiteAdapter: Send + Sync {
     }
     async fn read_transcript(&self) -> Result<Transcript>;
     /// Scroll the page's transcript to the top to trigger older-history loading, then wait for it.
-    async fn load_older(&self) -> Result<()>;
+    /// Resolves true when the row set actually changed (older rows arrived); false means the scroll
+    /// loaded nothing — the head of history is already in the DOM.
+    async fn load_older(&self) -> Result<bool>;
     async fn shows_task(&self, task: &Task) -> Result<bool>;
     /// `shows_task` when the current URL is already known (from `probe`): no extra page round trip.
     async fn shows_task_with(&self, _url: &str, task: &Task) -> Result<bool> { self.shows_task(task).await }
@@ -82,7 +84,19 @@ pub trait SiteAdapter: Send + Sync {
     /// Answer the question on `message_id` by clicking its button labelled `option`.
     async fn decide(&self, task: &Task, message_id: &str, option: &str) -> Result<String>;
     async fn last_messages(&self, n: usize) -> Result<Vec<String>>;
+    /// Stop the reply currently generating in the tab. Called WITHOUT the site lock (an ask/send holds it
+    /// while waiting for that very reply), so implementations must be a bare page eval: no navigation, no
+    /// ensure_ready, nothing that could queue behind or disturb the in-flight wait beyond ending it.
+    async fn stop(&self) -> Result<()> {
+        Err(anyhow::anyhow!("not supported"))
+    }
     // Task management on the site itself; None = not supported.
+    /// Create a new task on the site and leave the tab showing it. `first_text` is the console's `name`
+    /// field: sites whose task only exists once a first message is sent (hark) send it (or a default
+    /// greeting when empty); muse sends it only when non-empty and otherwise leaves an empty side chat.
+    async fn create_task(&self, _first_text: &str) -> Result<Task> {
+        Err(anyhow::anyhow!("not supported"))
+    }
     async fn rename_task(&self, _task: &Task, _name: &str) -> Result<()> {
         Err(anyhow::anyhow!("not supported"))
     }
@@ -102,6 +116,8 @@ pub trait SiteAdapter: Send + Sync {
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Caps {
+    pub create: bool,
+    pub stop: bool,
     pub rename: bool,
     pub archive: bool,
     pub unarchive: bool,
@@ -136,7 +152,7 @@ impl<'a> Base<'a> {
     pub async fn url(&self) -> Result<String> {
         self.eval_string("location.href").await
     }
-    /// Resolves true when pred() holds; on timeout throws, or resolves false when `soft`. 1.5 s polls.
+    /// Resolves true when pred() holds; on timeout throws, or resolves false when `soft`. 250 ms polls.
     pub async fn wait_for<F, Fut>(&self, mut pred: F, timeout_ms: u64, soft: bool) -> Result<bool>
     where
         F: FnMut() -> Fut,
@@ -147,7 +163,7 @@ impl<'a> Base<'a> {
             if pred().await.unwrap_or(false) {
                 return Ok(true);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;   // was 1500 before the FIRST check too: a ready page still cost 1.5 s per wait
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;   // was 1500 before the FIRST check too: a ready page still cost 1.5 s per wait
         }
         if soft {
             return Ok(false);
@@ -222,4 +238,119 @@ pub fn parse_display_time_d(text: &str, date_text: &str) -> (String, String, Opt
 /// `innerWidth` of the tab as a string ("" when the eval itself failed).
 pub async fn viewport_width(ctx: &AdapterContext, tab: &str) -> String {
     ctx.browse.eval(tab, "String(innerWidth)").await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+}
+
+/// Download one attachment through the page's own session (page/_shared/download.js): locate it in the DOM,
+/// fetch its blob in-page (cookies/blob: URLs included), click through the site's preview when there is no
+/// direct URL, then pull the bytes back in base64 chunks and land them in a temp file. Shared by both
+/// adapters; the caller has already opened the task. First same-named attachment wins (name-only API).
+/// Close a preview dialog the download click may have opened (hark file preview, muse file
+/// preview). Left open, the modal makes the background inert/aria-hidden and the next send's
+/// composer focus fails (review #3). Only acts when a dialog is actually present, so a direct-URL
+/// download that never opened one is untouched. Best-effort: never fails the download.
+async fn close_preview_dialog(ctx: &AdapterContext) {
+    let probe = ctx.browse.eval(&ctx.tab_id, r#"(() => {
+      const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
+      if (!d) return 'none';
+      const btn = [...d.querySelectorAll('button')].find((b) => /^(close|关闭|dismiss)$/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
+      if (btn) { btn.click(); return 'closed'; }
+      return 'dialog';
+    })()"#).await;
+    if let Ok(v) = probe {
+        if v.as_str() == Some("dialog") {
+            let _ = ctx.browse.press(&ctx.tab_id, "body", "Escape").await;
+        }
+    }
+}
+
+pub async fn download_via_page(ctx: &AdapterContext, attachment_name: &str) -> Result<DownloadedFile> {
+    let r = download_via_page_inner(ctx, attachment_name).await;
+    // Success or failure: never leave the preview modal up for the next operation.
+    close_preview_dialog(ctx).await;
+    r
+}
+
+async fn download_via_page_inner(ctx: &AdapterContext, attachment_name: &str) -> Result<DownloadedFile> {
+    async fn phase(ctx: &AdapterContext, name: &str, phase: &str, offset: usize) -> Result<Value> {
+        let js = ctx.pages.render_with("_shared/download", &[("phase", phase.to_string()), ("name", name.to_string()), ("offset", offset.to_string())])?;
+        let raw = ctx.browse.eval(&ctx.tab_id, &js).await?;
+        Ok(raw.as_str().map(|s| serde_json::from_str(s).unwrap_or(Value::Null)).unwrap_or(raw))
+    }
+    let direct = phase(ctx, attachment_name, "direct", 0).await?;
+    if direct["error"].as_str() == Some("not-found") {
+        bail!("附件「{attachment_name}」不在当前页面上（可能还没加载到该消息，滚动到它附近后重试）");
+    }
+    if direct["ok"].as_bool() != Some(true) {
+        // No direct URL (or its fetch failed): click the card/button and harvest the preview/download.
+        let clicked = phase(ctx, attachment_name, "click", 0).await?;
+        if clicked["error"].as_str() == Some("not-found") {
+            bail!("附件「{attachment_name}」不在当前页面上（可能还没加载到该消息，滚动到它附近后重试）");
+        }
+        let mut harvested = false;
+        for _ in 0..14 {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            let h = phase(ctx, attachment_name, "harvest", 0).await?;
+            if h["ok"].as_bool() == Some(true) { harvested = true; break; }
+        }
+        if !harvested { bail!("点了附件「{attachment_name}」但页面没有给出可下载的内容（预览里没有下载入口）"); }
+    }
+    // Pull the blob back in 256 KiB slices; cap the total so a runaway page blob cannot fill the disk.
+    use base64::Engine;
+    const MAX: usize = 64 * 1024 * 1024;
+    let mut bytes: Vec<u8> = Vec::new();
+    let (mut file_name, mut mime) = (attachment_name.to_string(), String::new());
+    loop {
+        let c = phase(ctx, attachment_name, "chunk", bytes.len()).await?;
+        if let Some(e) = c["error"].as_str() { bail!("附件下载中断（{e}），重试一次"); }
+        if let Some(n) = c["name"].as_str() { if !n.is_empty() { file_name = n.to_string(); } }
+        if let Some(m) = c["mime"].as_str() { if !m.is_empty() { mime = m.to_string(); } }
+        let b64 = c["b64"].as_str().unwrap_or("");
+        let part = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| anyhow::anyhow!("附件分片解码失败: {e}"))?;
+        if part.is_empty() && c["done"].as_bool() != Some(true) { bail!("附件下载中断（空分片），重试一次"); }
+        bytes.extend_from_slice(&part);
+        if bytes.len() > MAX { bail!("附件「{attachment_name}」超过 64 MiB，拒绝下载"); }
+        if c["done"].as_bool() == Some(true) { break; }
+    }
+    if mime.is_empty() || mime == "application/octet-stream" {
+        if let Some(g) = mime_for_name(&file_name) { mime = g.to_string(); }
+    }
+    if mime.is_empty() { mime = "application/octet-stream".into(); }
+    let file_name = safe_file_name(&file_name, &mime);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("ab-dl-{}-{stamp}-{file_name}", std::process::id()));
+    std::fs::write(&path, &bytes)?;
+    Ok(DownloadedFile { path, file_name, mime })
+}
+
+/// A filename safe to land in a temp dir / hand to the console: basename only, no separators or controls,
+/// and an extension from the mime type when the page gave none (an image alt of just "image").
+pub fn safe_file_name(name: &str, mime: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let mut out: String = base.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    out = out.trim().trim_matches('.').trim().to_string();
+    if out.is_empty() { out = "attachment".into(); }
+    if !out.contains('.') {
+        if let Some(ext) = ext_for_mime(mime) { out.push('.'); out.push_str(ext); }
+    }
+    out.chars().take(180).collect()
+}
+
+fn ext_for_mime(mime: &str) -> Option<&'static str> {
+    Some(match mime.split(';').next().unwrap_or("").trim() {
+        "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp",
+        "image/svg+xml" => "svg", "application/pdf" => "pdf", "text/plain" => "txt", "text/markdown" => "md",
+        "text/csv" => "csv", "application/json" => "json", "application/zip" => "zip",
+        _ => return None,
+    })
+}
+
+fn mime_for_name(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp",
+        "svg" => "image/svg+xml", "pdf" => "application/pdf", "txt" => "text/plain", "md" => "text/markdown",
+        "csv" => "text/csv", "json" => "application/json", "zip" => "application/zip",
+        "mp3" => "audio/mpeg", "mp4" => "video/mp4", "wav" => "audio/wav",
+        _ => return None,
+    })
 }

@@ -23,6 +23,9 @@ pub struct TaskRef {
 #[derive(Serialize, Clone)]
 pub struct ReadOut {
     pub messages: Vec<TranscriptMessage>,
+    /// Wire name is camelCase: the console reads `r.hasMoreOlder` (as session::older already emitted);
+    /// without the rename this serialised as `has_more_older` and the console never saw the value.
+    #[serde(rename = "hasMoreOlder")]
     pub has_more_older: bool,
     pub task: Task,
     pub url: String,
@@ -39,11 +42,16 @@ pub struct Sessions {
     sig: Mutex<HashMap<String, String>>,
     open_seq: Mutex<HashMap<SiteId, u64>>,
     activity_cache: Mutex<HashMap<SiteId, (Instant, Activity)>>,
+    /// Whole-map current-task cache (5 s): status polls every 2 s, the showing task changes only on open/create.
+    current_cache: Mutex<Option<(Instant, HashMap<SiteId, Option<Task>>)>>,
+    prevent_sleep: bool,
 }
 
 impl Sessions {
-    pub fn new(hub: Arc<Hub>) -> Arc<Self> {
-        Arc::new(Sessions { hub, task_cache: Mutex::new(HashMap::new()), listing: Mutex::new(HashMap::new()), sig: Mutex::new(HashMap::new()), open_seq: Mutex::new(HashMap::new()), activity_cache: Mutex::new(HashMap::new()) })
+    pub fn new(hub: Arc<Hub>) -> Arc<Self> { Self::with_prevent_sleep(hub, true) }
+
+    pub fn with_prevent_sleep(hub: Arc<Hub>, prevent_sleep: bool) -> Arc<Self> {
+        Arc::new(Sessions { hub, task_cache: Mutex::new(HashMap::new()), listing: Mutex::new(HashMap::new()), sig: Mutex::new(HashMap::new()), open_seq: Mutex::new(HashMap::new()), activity_cache: Mutex::new(HashMap::new()), current_cache: Mutex::new(None), prevent_sleep })
     }
 
     /// Tasks of one site; served from cache for 60 s unless `refresh`. Concurrent refreshes share one page read.
@@ -76,26 +84,30 @@ impl Sessions {
     }
 
     pub async fn task_lists(&self, refresh: bool) -> TaskList {
-        let mut out = TaskList::new();
-        for site in self.hub.sites() { let e = self.task_list(&site, refresh).await; out.insert(site, e); }
-        out
+        // Sites are independent tabs: list them concurrently instead of serially (a slow site used to delay
+        // every site after it; per-tab relay calls still serialize inside browse).
+        let pairs: Vec<(SiteId, TaskListEntry)> = futures::future::join_all(self.hub.sites().into_iter().map(|site| async move {
+            let e = self.task_list(&site, refresh).await;
+            (site, e)
+        })).await;
+        pairs.into_iter().collect()
     }
 
-    /// What each site instance is doing right now, read-only page evals cached 5 s (the console polls every 5 s).
+    /// What each site instance is doing right now, read-only page evals cached 1.5 s (the console polls status every 2 s).
     pub async fn activities(&self) -> HashMap<SiteId, Activity> {
         let mut out = HashMap::new();
         let sites = self.hub.sites();
         let mut futs = Vec::new();
         for site in sites {
-            if let Some((at, act)) = self.activity_cache.lock().get(&site) { if at.elapsed() < Duration::from_secs(5) { out.insert(site, act.clone()); continue; } }
+            if let Some((at, act)) = self.activity_cache.lock().get(&site) { if at.elapsed() < Duration::from_millis(1500) { out.insert(site, act.clone()); continue; } }
             let a = self.hub.adapter(&site).ok();
             futs.push((site, a));
         }
-        let mut set: Vec<(SiteId, Activity)> = Vec::new();
-        for (site, a) in futs {
+        // Sites are independent tabs: probe them concurrently (per-tab relay calls still serialize in browse).
+        let set: Vec<(SiteId, Activity)> = futures::future::join_all(futs.into_iter().map(|(site, a)| async move {
             let act = match a { Some(a) => match tokio::time::timeout(Duration::from_secs(4), a.activity()).await { Ok(Ok(v)) => v, _ => self.activity_cache.lock().get(&site).map(|(_, x)| x.clone()).unwrap_or_default() }, None => Activity::default() };
-            set.push((site, act));
-        }
+            (site, act)
+        })).await;
         for (site, mut act) in set {
             if let Some(b) = &act.blocked { act.blocked = Some(dedupe_blocked(b)); }
             self.activity_cache.lock().insert(site.clone(), (Instant::now(), act.clone()));
@@ -104,21 +116,31 @@ impl Sessions {
         out
     }
 
+    /// A page-change event arrived for this site: drop the cached activity so the next status read is fresh.
+    pub fn invalidate_activity(&self, site: &str) { self.activity_cache.lock().remove(site); }
+
     pub async fn blocked(&self) -> HashMap<SiteId, String> {
         self.activities().await.into_iter().map(|(k, v)| (k, v.blocked.unwrap_or_default())).collect()
     }
 
     pub async fn current(&self) -> HashMap<SiteId, Option<Task>> {
-        let mut out = HashMap::new();
-        for site in self.hub.sites() {
+        if let Some((at, m)) = self.current_cache.lock().as_ref() {
+            if at.elapsed() < Duration::from_secs(5) { return m.clone(); }
+        }
+        // Sites in parallel: each leg is a page eval on its own tab.
+        let pairs: Vec<(SiteId, Option<Task>)> = futures::future::join_all(self.hub.sites().into_iter().map(|site| async move {
             // hark maps a project uuid to its name only after a listing (a cheap DOM read, no navigation).
             if family_of(&site) == "hark" { let _ = tokio::time::timeout(Duration::from_secs(3), self.tasks(&site, false)).await; }
             let a = self.hub.adapter(&site).ok();
             let t = match a { Some(a) => tokio::time::timeout(Duration::from_secs(6), a.current_task()).await.ok().and_then(|r| r.ok()).flatten(), None => None };
-            out.insert(site, t);
-        }
+            (site, t)
+        })).await;
+        let out: HashMap<SiteId, Option<Task>> = pairs.into_iter().collect();
+        *self.current_cache.lock() = Some((Instant::now(), out.clone()));
         out
     }
+
+    fn drop_current_cache(&self) { *self.current_cache.lock() = None; }
 
     async fn resolve(&self, r: &TaskRef) -> Result<(Task, Arc<dyn SiteAdapter>)> {
         let adapter = self.hub.adapter(&r.site)?;
@@ -144,6 +166,12 @@ impl Sessions {
     /// the same site: the older one is dropped before it drives the tab, so the page loads once, not twice.
     pub async fn open(&self, r: &TaskRef) -> Result<ReadOut> {
         let my = { let mut s = self.open_seq.lock(); let e = s.entry(r.site.clone()).or_insert(0); *e += 1; *e };
+        // Fast path: the tab already shows this task (re-selecting it, or switching back to the site's current
+        // chat) — one probe read answers, skipping ensure_ready + navigation + the site lock entirely. When it
+        // is not showing, that probe is the only extra cost (~one eval) before the normal open below.
+        if let Ok(pre) = self.read(r).await {
+            if pre.showing && *self.open_seq.lock().get(&r.site).unwrap_or(&0) == my { return Ok(pre); }
+        }
         let (task, _) = self.resolve(r).await?;
         let t2 = task.clone();
         self.hub.with_site(&r.site, |a| async move {
@@ -159,6 +187,7 @@ impl Sessions {
         // read() probes the page once (url/activity/signature) and reads the transcript. The URL it reports is where
         // open_task navigated — remember it so a later open by name skips the task listing.
         let out = self.read(r).await?;
+        self.drop_current_cache();
         if out.showing && !out.url.is_empty() {
             let mut c = self.task_cache.lock();
             if let Some((_, tasks)) = c.get_mut(&r.site) { if let Some(x) = tasks.iter_mut().find(|t| t.name == task.name) { x.url = Some(out.url.clone()); } }
@@ -195,11 +224,19 @@ impl Sessions {
         self.hub.with_site(&r.site, |a| async move {
             a.ensure_ready().await?;
             if !a.shows_task(&task).await? { a.open_task(&task).await?; }
-            let before = a.read_transcript().await?.messages.len();
-            a.load_older().await?;
+            let before = a.read_transcript().await?;
+            let before_len = before.messages.len();
+            let before_first = before.messages.first().map(|m| m.id.clone());
+            // changed = the page row set moved during the scroll wait; the re-read below is the authority
+            // (a slow load can land after load_older's poll cap but before this read), so it does not gate.
+            let _changed = a.load_older().await?;
             let t = a.read_transcript().await?;
             self.sig.lock().remove(&format!("{}:{}", r.site, task.name));
-            Ok(json!({ "messages": t.messages, "hasMoreOlder": t.messages.len() > before, "task": task, "showing": true }))
+            // No growth in row count and the same head message: the scroll loaded nothing, there is no
+            // older history — answer false exactly, whatever the read estimate says. Growth plus the
+            // adapter's estimate (which also knows an exhausted head) decides the rest.
+            let grew = t.messages.len() > before_len || t.messages.first().map(|m| &m.id) != before_first.as_ref();
+            Ok(json!({ "messages": t.messages, "hasMoreOlder": grew && t.has_more_older, "task": task, "showing": true }))
         }, None).await
     }
 
@@ -215,27 +252,41 @@ impl Sessions {
         let text2 = text.to_string();
         let files2 = files.clone();
         let chat_key2 = chat_key.clone();
+        // Hold the machine awake for the whole send+wait (released on drop, including error paths).
+        let _wake = crate::hub::WakeGuard::acquire(self.prevent_sleep);
+        // A choice/approval interrupts the wait (on_tick returns false): remember it so the caller gets
+        // {outcome:"awaiting", awaiting, options, text:<partial>} instead of a fake empty "done".
+        let awaiting: Arc<Mutex<Option<ApprovalRequest>>> = Arc::new(Mutex::new(None));
+        let awaiting2 = awaiting.clone();
         let (reply, timed_out) = self.hub.with_site(&r.site, |a| async move {
             a.ensure_ready().await?;
             a.open_task(&task).await?;
             if !files2.is_empty() { a.upload_files(&task, &files2).await?; }
             a.send(&text2).await?;
-            let (text_out, timed_out, _ms, interrupted) = wait_reply(a.clone(), &text2, &tracker, |s| {
+            let (text_out, timed_out, _ms, _interrupted) = wait_reply(a.clone(), &text2, &tracker, |s| {
                 if let Some(ap) = &s.approval {
                     hub.approvals.lock().insert(chat_key2.clone(), crate::hub::Pending { site: r.site.clone(), task: task.clone(), approval: ap.clone() });
+                    *awaiting2.lock() = Some(ap.clone());
                     return false;
                 }
                 true
             }).await?;
-            if !timed_out && text_out.is_empty() && interrupted { Ok((String::new(), false)) } else { Ok((text_out, timed_out)) }
+            Ok((text_out, timed_out))
         }, None).await?;
         let label = if reply.is_empty() { 0 } else { reply.chars().count() };
         let secs = t0.elapsed().as_secs();
+        let pending = awaiting.lock().take();
         if timed_out { self.hub.bus.log("error", format!("{chat_key} timed out in {secs}s · {label} chars")); }
+        else if pending.is_some() { self.hub.bus.log("info", format!("{chat_key} awaiting decision in {secs}s · {label} chars")); }
         else { self.hub.bus.log("info", format!("{chat_key} done in {secs}s · {label} chars")); }
         let text_out = if timed_out { String::new() } else { reply };
-        self.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": chat_key, "text": text_out, "timedOut": timed_out, "site": r.site, "task": task_name }));
         let _ = timeout_ms;
+        if let Some(ap) = pending {
+            let kind = match ap.kind { ApprovalKind::Choice => "choice", ApprovalKind::Approval => "approval" };
+            self.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": chat_key, "text": text_out, "timedOut": false, "outcome": "awaiting", "awaiting": kind, "options": ap.options, "messageId": ap.message_id, "site": r.site, "task": task_name }));
+            return Ok(json!({ "outcome": "awaiting", "awaiting": kind, "options": ap.options, "text": text_out, "messageId": ap.message_id, "summary": ap.summary, "timedOut": false, "elapsedMs": t0.elapsed().as_millis() as u64 }));
+        }
+        self.hub.bus.reply(json!({ "ts": crate::hub::Bus::now(), "channel": "web", "chatKey": chat_key, "text": text_out, "timedOut": timed_out, "site": r.site, "task": task_name }));
         Ok(json!({ "outcome": if timed_out { "timeout" } else { "done" }, "text": text_out, "timedOut": timed_out, "elapsedMs": t0.elapsed().as_millis() as u64 }))
     }
 
@@ -264,6 +315,16 @@ impl Sessions {
         }
     }
 
+    /// Stop the reply generating in this task. Deliberately NOT under the site lock: an ask/send holds it
+    /// while waiting for that reply, so queueing here would stop nothing until the reply finished anyway.
+    /// The adapter's stop() is a bare eval; the showing check keeps it from stopping another chat's reply.
+    pub async fn stop(&self, r: &TaskRef) -> Result<()> {
+        let (task, a) = self.resolve(r).await?;
+        if !a.caps().stop { bail!("[{}] 不支持停止生成", r.site); }
+        if !a.shows_task(&task).await.unwrap_or(false) { bail!("[{}] 标签页当前不在「{}」，没有可停止的生成", r.site, task.name); }
+        a.stop().await
+    }
+
     pub async fn download(&self, r: &TaskRef, file: &str) -> Result<DownloadedFile> {
         let (task, _) = self.resolve(r).await?;
         let file = file.to_string();
@@ -271,6 +332,16 @@ impl Sessions {
     }
 
     /// Rename / archive / delete a thread on the site itself (no hub copy); the task cache for that site is dropped.
+    /// Create a new task on the site; the tab is left showing it. Returns the created task.
+    pub async fn create(&self, site: &str, first_text: &str) -> Result<Task> {
+        let a = self.hub.adapter(site)?;
+        if !a.caps().create { bail!("[{}] 不支持新建会话", site); }
+        let first_text = first_text.to_string();
+        let task = self.hub.with_site(site, |a| async move { a.create_task(&first_text).await }, None).await?;
+        self.task_cache.lock().remove(site);
+        self.drop_current_cache();
+        Ok(task)
+    }
     pub async fn rename(&self, r: &TaskRef, name: &str) -> Result<()> {
         let (task, a) = self.resolve(r).await?;
         if !a.caps().rename { bail!("[{}] 不支持重命名", r.site); }

@@ -7,6 +7,7 @@ use crate::supervisor::{human_secs, TraySnapshot, TRAY};
 const WM_APP_TRAY: u32 = 0x8000 + 1; // clicked the icon
 const WM_APP_RESTART: u32 = 0x8000 + 2; // supervisor asks us to update tooltip/state
 const CMD_OPEN: u32 = 1;
+const CMD_COPY_URL: u32 = 2;
 const CMD_QUIT: u32 = 3;
 
 /// Start the tray thread once (idempotent).
@@ -39,6 +40,10 @@ mod win {
         pub fn AppendMenuW(menu: *mut core::ffi::c_void, flags: u32, id: usize, text: *const u16) -> i32;
         pub fn TrackPopupMenu(menu: *mut core::ffi::c_void, flags: u32, x: i32, y: i32, reserved: i32, hwnd: *mut core::ffi::c_void, rect: *const RECT) -> i32;
         pub fn DestroyMenu(menu: *mut core::ffi::c_void) -> i32;
+        pub fn OpenClipboard(hwnd: *mut core::ffi::c_void) -> i32;
+        pub fn EmptyClipboard() -> i32;
+        pub fn SetClipboardData(format: u32, mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+        pub fn CloseClipboard() -> i32;
     }
     #[link(name = "shell32")]
     extern "system" {
@@ -47,6 +52,10 @@ mod win {
     #[link(name = "kernel32")]
     extern "system" {
         pub fn GetModuleHandleW(name: *const u16) -> *mut core::ffi::c_void;
+        pub fn GlobalAlloc(flags: u32, bytes: usize) -> *mut core::ffi::c_void;
+        pub fn GlobalLock(mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+        pub fn GlobalUnlock(mem: *mut core::ffi::c_void) -> i32;
+        pub fn GlobalFree(mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
     }
 
     #[repr(C)] pub struct WNDCLASSEXW { pub cbSize: u32, pub style: u32, pub lpfnWndProc: Option<unsafe extern "system" fn(*mut core::ffi::c_void, u32, usize, isize) -> isize>, pub cbClsExtra: i32, pub cbWndExtra: i32, pub hInstance: *mut core::ffi::c_void, pub hIcon: *mut core::ffi::c_void, pub hCursor: *mut core::ffi::c_void, pub hbrBackground: *mut core::ffi::c_void, pub lpszMenuName: *const u16, pub lpszClassName: *const u16, pub hIconSm: *mut core::ffi::c_void }
@@ -139,6 +148,7 @@ unsafe extern "system" fn wndproc(hwnd: *mut core::ffi::c_void, msg: u32, w: usi
                     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&relayline).as_ptr());
                     AppendMenuW(menu, MF_STRING, 0, wide("—").as_ptr()); // separator-ish
                     AppendMenuW(menu, MF_STRING, CMD_OPEN as usize, wide("打开").as_ptr());
+                    AppendMenuW(menu, MF_STRING, CMD_COPY_URL as usize, wide("复制 Dashboard URL").as_ptr());
                     AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, wide("退出").as_ptr());
                     let mut pt = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut pt);
@@ -151,6 +161,7 @@ unsafe extern "system" fn wndproc(hwnd: *mut core::ffi::c_void, msg: u32, w: usi
                     PostMessageW(hwnd, 0 /*WM_NULL*/, 0, 0);
                     match cmd {
                         CMD_OPEN => open_console(),
+                        CMD_COPY_URL => copy_console_url(hwnd),
                         CMD_QUIT => crate::supervisor::request_stop(),
                         _ => {}
                     }
@@ -210,6 +221,29 @@ fn open_console() {
     let url = TRAY.console_url();
     crate::supervisor::tray_log("open console");
     std::thread::spawn(move || unsafe { win::ShellExecuteW(std::ptr::null_mut(), win::wide("open").as_ptr(), win::wide(&url).as_ptr(), std::ptr::null(), std::ptr::null(), 1); });
+}
+
+/// Copy the dashboard URL (with token fragment, same as open_console) to the clipboard as CF_UNICODETEXT.
+#[cfg(windows)]
+fn copy_console_url(hwnd: *mut core::ffi::c_void) {
+    let url = TRAY.console_url();
+    if url.is_empty() { return; }
+    crate::supervisor::tray_log("copy dashboard url");
+    unsafe {
+        let wide_url = win::wide(&url);
+        let bytes = wide_url.len() * 2;
+        let mem = win::GlobalAlloc(0x0002 /*GMEM_MOVEABLE*/, bytes);
+        if mem.is_null() { return; }
+        let dst = win::GlobalLock(mem) as *mut u16;
+        if dst.is_null() { win::GlobalFree(mem); return; }
+        std::ptr::copy_nonoverlapping(wide_url.as_ptr(), dst, wide_url.len());
+        win::GlobalUnlock(mem);
+        if win::OpenClipboard(hwnd) == 0 { win::GlobalFree(mem); return; }
+        win::EmptyClipboard();
+        // On success the system owns `mem`; only free it when SetClipboardData fails.
+        if win::SetClipboardData(13 /*CF_UNICODETEXT*/, mem).is_null() { win::GlobalFree(mem); }
+        win::CloseClipboard();
+    }
 }
 
 #[cfg(windows)]
