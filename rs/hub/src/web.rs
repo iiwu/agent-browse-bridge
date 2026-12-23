@@ -28,7 +28,7 @@ pub struct WebDeps {
     pub token: String,
     pub hub: Arc<Hub>,
     pub sessions: Arc<Sessions>,
-    pub browse: Arc<crate::driver::Driver>,
+    pub browse: Arc<crate::browse::Browse>,
     pub started_at: std::time::Instant,
     pub public_dir: PathBuf,
     pub sites: Vec<(String, String, Option<String>)>, // (site, tab, browser)
@@ -55,7 +55,7 @@ fn bearer_of(req: &Request<Incoming>) -> &str {
 }
 
 /// Console token only (header or ?token=). Config read/write, restart and update are console-only:
-/// a remote access key must not reach them — key -> PUT config (cdp.exePath / releaseRepo) ->
+/// a remote access key must not reach them — key -> PUT config (releaseRepo) ->
 /// restart/update was a privilege chain into code execution on this node (review, security).
 fn console_authorized(deps: &WebDeps, req: &Request<Incoming>, query: &str) -> bool {
     console_token_ok(&deps.token, bearer_of(req), query)
@@ -300,7 +300,7 @@ async fn handle_inner(req: Request<Incoming>, deps: Arc<WebDeps>) -> Result<Resp
     if method == Method::POST && path == "/api/restart" {
         if !console_authorized(&deps, &req, &query) { return Ok(eresp(StatusCode::UNAUTHORIZED, "console token required")); }
         // Console "save & restart": answer first, then exit so the supervisor relaunches the hub with the
-        // new config (driver/CDP/port changes only take effect at startup). Console-only (above):
+        // new config (port/token changes only take effect at startup). Console-only (above):
         // a remote key must not restart this hub. The supervisor's relaunch
         // delay for a long-running hub is ~10 s (existing backoff, unchanged). A hub started manually
         // with --hub (no supervisor) will NOT come back on its own.
@@ -852,7 +852,7 @@ async fn fed_handle(deps: Arc<WebDeps>, method: &Method, op: &str, q: &HashMap<S
         return jresp(StatusCode::OK, local_peer_status(&deps).await);
     }
     if *method == Method::GET && op == "events" {
-        // A controller subscribes to THIS node's page-change events (CDP observer) so its console can
+        // A controller subscribes to THIS node's page-change events (page observer) so its console can
         // re-read remote transcripts near-realtime instead of waiting out the poll cadence. Page events
         // only — no logs/traces/replies cross this channel, and only for our own sites (the subscriber
         // qualifies the site key with our node id; our peers' events are never re-forwarded).
@@ -1267,7 +1267,7 @@ fn qualify_page_event(node: &str, e: &Value) -> Option<(String, &'static str)> {
 }
 
 /// Keep one SSE subscription per remote node (GET /api/fed/events) and re-emit its page events locally
-/// under node-qualified site keys, so a remote CDP session updates the console like a local one.
+/// under node-qualified site keys, so a remote page observer updates the console like a local one.
 /// Reconnects with backoff; an older peer without fed/events (404) backs off to a minute and the
 /// console simply keeps chained polling for that node. State changes log once, not per retry.
 fn spawn_peer_event_subscriptions(deps: Arc<WebDeps>) {
@@ -1442,7 +1442,7 @@ mod remote_status_tests {
     fn own_site_key_filter() {
         assert!(is_own_site_key("muse"));
         assert!(is_own_site_key("muse@edge-dell"));
-        assert!(is_own_site_key("muse@main")); // CDP profile name
+        assert!(is_own_site_key("muse@main")); // a browser segment named "main"
         assert!(!is_own_site_key("muse@0123456789abcdef")); // mis-qualified peer-of-peer
         assert!(!is_own_site_key("muse@edge@0123456789abcdef"));
         assert!(!is_own_site_key("@0123456789abcdef"));

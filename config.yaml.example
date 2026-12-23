@@ -4,21 +4,6 @@
 # defaultTask / web.enabled，飞书 / 钉钉等 IM 通道与主动通知未移植）留着不会报错，但启动时会 log 警告
 # 「未移植/不生效」，可直接删掉。
 
-# driver: browse                    # browse=默认，经 OpenCode Browse relay+扩展驱动日常浏览器；cdp=hub 直连专用 Edge profile 的调试端口，省掉 relay 与扩展
-# cdp:                              # 仅 driver: cdp 时读。专用 profile 只登 muse/hark；把现有 Edge 的 User Data 目录复制到 profileDir 可免重登
-#   port: 9222                      # --remote-debugging-port（无鉴权，只绑本机；不要拿日常 profile 开）
-#   profileDir: D:/edge-cdp-profile # --user-data-dir；不填 = %LOCALAPPDATA%\agent-bridge\edge-cdp-profile
-#   exePath: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe  # 不填自动找 Edge
-#   autoLaunch: true                # 端口无响应时 hub 拉起浏览器；false=自己按同样参数启动
-#   startMinimized: false           # 专用窗口最小化启动
-# 多 profile（多账号）：写 profiles 列表后以它为准，上面的单 profile 字段忽略。
-# 站点 @后缀选 profile（tabs 里 muse@alt 用 alt），无后缀用第一个。port 不填从 9222 起递增，
-# profileDir 不填 = %LOCALAPPDATA%\agent-bridge\edge-cdp-profile-<name>。
-# cdp:
-#   profiles:
-#     - name: main
-#     - name: alt
-#       startMinimized: true
 relay: http://127.0.0.1:19988        # OpenCode Browse relay（默认 19988）
 # relayToken: <relay-token>          # 默认读 ~/.local/share/browse/relay-token
 group: hark-muse                     # Browse 标签页分组名

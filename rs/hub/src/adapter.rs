@@ -1,6 +1,6 @@
 //! SiteAdapter trait — mirrors src/adapters/types.ts SiteAdapter. muse and hark implement it; the page scripts
 //! they send come from page/<family>/*.js (shared with the Node hub).
-use crate::driver::Driver;
+use crate::browse::Browse;
 use crate::pages::Pages;
 use crate::types::*;
 use anyhow::{bail, Result};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AdapterContext {
-    pub browse: Arc<Driver>,
+    pub browse: Arc<Browse>,
     pub pages: Arc<Pages>,
     pub group: String,
     pub browser: Option<String>,

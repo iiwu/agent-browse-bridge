@@ -5,9 +5,7 @@
 #![windows_subsystem = "windows"]
 mod adapter;
 mod browse;
-mod cdp;
 mod config;
-mod driver;
 mod federate;
 mod hark;
 mod hub;
@@ -83,22 +81,11 @@ async fn run() -> Result<()> {
     let trace: Arc<dyn Fn(&str, u64, bool, Option<&str>) + Send + Sync> = Arc::new(move |tool: &str, ms: u64, ok: bool, err: Option<&str>| {
         bus_t.trace(serde_json::json!({ "ts": hub::Bus::now(), "tool": tool, "ms": ms, "ok": ok, "error": err }));
     });
-    // Driver selection (`driver: browse|cdp`, default browse): Browse relay + extension in the daily
-    // browser, or CDP straight to a dedicated Edge profile (no relay, no extension). Adapters only see
-    // the Driver enum; the variable keeps its historical name to keep the diff small.
-    let browse = Arc::new(if cfg.use_cdp() {
-        let profiles = cfg.cdp_profiles();
-        log(format!("driver: cdp ({} dedicated Edge profile(s): {})", profiles.len(),
-            profiles.iter().map(|p| format!("{}:{}", p.name, p.port)).collect::<Vec<_>>().join(", ")));
-        // Route each configured site's tab to its profile (`muse@alt` -> alt, no suffix -> first).
-        let tab_profile: std::collections::HashMap<String, usize> = cfg.tabs.keys()
-            .map(|site| (config::site_slug(site), cfg.cdp_profile_index(site, &profiles))).collect();
-        let pool: Vec<Arc<cdp::Cdp>> = profiles.into_iter()
-            .map(|p| Arc::new(cdp::Cdp::new(p, log.clone(), Some(trace.clone())))).collect();
-        driver::Driver::Cdp(Arc::new(driver::CdpPool::new(pool, tab_profile)))
-    } else {
-        driver::Driver::Browse(Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(trace))))
-    });
+    // Page driver: Browse relay + extension in the daily browser. The CDP driver (hub speaking CDP to a
+    // dedicated Edge profile over --remote-debugging-port) was removed in v0.3.65: an unauthenticated
+    // loopback control port on a profile that Windows' Microsoft account signs into automatically did not
+    // meet the bar. A dedicated extension speaking WebSocket to the hub is the planned replacement.
+    let browse = Arc::new(browse::Browse::with_trace(relay, token, cfg.browse_cli.clone(), true, log.clone(), Some(trace)));
 
     // Adapters: one per `tabs` entry in config.yaml (hark, muse, site@browser …).
     // Adapter diagnostics go to the hub log AND the console's log pane (they used to be file-only, which made a
@@ -166,18 +153,6 @@ async fn run() -> Result<()> {
         });
     }
     let sessions = session::Sessions::with_prevent_sleep(hub.clone(), cfg.prevent_sleep.unwrap_or(true));
-    // CDP page-change events -> console SSE ("page" events) + activity-cache invalidation. The driver
-    // reports tab slugs; map back to site keys here where both are known. Browse mode: no-op.
-    {
-        let tab_site: HashMap<String, String> = sites_out.iter().map(|(site, tab, _)| (tab.clone(), site.clone())).collect();
-        let (bus_ev, sessions_ev) = (bus.clone(), sessions.clone());
-        browse.set_page_event_handler(Arc::new(move |tab: &str, kind: &str| {
-            if let Some(site) = tab_site.get(tab) {
-                sessions_ev.invalidate_activity(site);
-                bus_ev.page_event(site, kind);
-            }
-        }));
-    }
     // Federation: this node's id (root/.runtime/node.id); remotes/access keys live in config.yaml.
     let fed = federate::Federate::load(&root)?;
     // Directed remote access lives in config.yaml (remotes + remoteAccess.keys), not .runtime.

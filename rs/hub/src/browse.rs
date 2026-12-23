@@ -500,3 +500,32 @@ pub fn ref_of_re(outline: &str, role: &str, re: &regex::Regex) -> Option<String>
 pub fn describe_error(e: &anyhow::Error) -> String {
     e.to_string()
 }
+
+/// Wait for the page to show its composer. `probe_js` must return "<readyState>|<composer?>". Patient with a
+/// navigation still in flight and with a busy relay. Returns false only when the page has been complete without a
+/// composer for ~8 s, or after `timeout_ms`. 8 s of complete-without-composer is enough for a slow SPA mount
+/// (the loading state resets the counter, so only a settled page counts); longer just delays the reload path.
+pub async fn wait_composer(browse: &Browse, tab: &str, probe_js: &str, timeout_ms: u64) -> bool {
+    let t0 = Instant::now();
+    let mut complete_without: u64 = 0;
+    while t0.elapsed().as_millis() < u128::from(timeout_ms) {
+        let state = match browse.call("eval", serde_json::json!({"tab":tab,"expression":probe_js}), 8_000).await {
+            Ok(v) => v.as_str().map(|s| s.to_string()).or_else(|| v.as_object().and_then(|o| o.get("value")).and_then(|x| x.as_str()).map(|s| s.to_string())).unwrap_or_default(),
+            Err(_) => "busy|".into(),
+        };
+        if state.ends_with("|true") {
+            return true;
+        }
+        let loading = state == "busy|" || !state.starts_with("complete");
+        if loading {
+            complete_without = 0;
+        } else {
+            complete_without += 400;
+        }
+        if complete_without >= 8_000 {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    false
+}

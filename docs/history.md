@@ -16,7 +16,7 @@
 | hark.com / muse.ai：任务列表、打开、发送+等待回复、转录（含向上加载历史）、activity / 额度 blocked | ✅ | 经 Browse 扩展驱动已登录的 Chromium 标签页 |
 | muse 新建 side chat、重命名 / 归档 / 恢复归档 / 删除 | 🟡 | hark 页面上没有这些操作，`caps` 全 false |
 | 审批 / 选择卡片代点（`decide`） | 🟡 | 未在真实 hark 审批上验证（见下文） |
-| Web 控制台：对话 / 配置 / 诊断 / 节点、SSE、主题、响应式 | ✅ | 配置表单可保存，含 driver（browse/cdp）与 CDP 参数、「保存并重启 hub」/「重启 hub」（`POST /api/restart`，🟡 待实机验证）；「重载渠道」是空操作（渠道未移植） |
+| Web 控制台：对话 / 配置 / 诊断 / 节点、SSE、主题、响应式 | ✅ | 配置表单可保存，「保存并重启 hub」/「重启 hub」（`POST /api/restart`，🟡 待实机验证）；「重载渠道」是空操作（渠道未移植） |
 | 控制台多 tab 钉选会话（≤8，跨站点/节点）、agent 状态栏、lastPing、需重新登录横幅 | 🟡 | |
 | 附件上传（控制台 multipart）/ 附件下载 / 停止生成（`/api/session/stop`） | 🟡 | |
 | HTTP API：`/api/ask`、`/api/tasks`、`/api/session/*`、`/api/status`、`/api/config`、`/api/health[/browser]`、SSE | ✅ | `/api/simulate` 未移植，回 501 |
@@ -286,6 +286,8 @@ c（被控）──生成访问链接（标签 a）──▶ a 粘贴添加 ─�
 - Windows 二进制；源码跨平台但 supervisor 的 netstat/taskkill 是 Windows 专用
 
 ## CDP 驱动（driver: cdp，cdp-driver 分支）
+
+> **已移除（v0.3.65）**：实机验证发现两条硬伤——① `--remote-debugging-port` 无鉴权，本机任何进程都能操控该浏览器；② 在用微软账号登录的 Windows 上，Edge 会把任何新建 profile **隐式签入**同一账号并自动开同步（策略 `ImplicitSignInEnabled`，用户 pref 挡不住），密码/自动填充随之下到这个裸露的 profile。站点登录态迁移本身可行（Helium → 专用 profile 复制 Cookies/LocalStorage + `os_crypt` key 即可），但上述两点不满足需求，整条链路删除，恒走 Browse relay + 扩展。`driver:`/`cdp:` 段残留时启动会警告。替代方案评估见「专用扩展 + WebSocket」一节（待写）。以下为历史记录。
 
 与 Browse 驱动并存的第二条链路：hub 直连专用 Edge profile 的 `--remote-debugging-port`（独立 `--user-data-dir`，窗口可见/可最小化），省掉 Browse relay 进程与扩展。裸 CDP（不用 Playwright、不加 `--enable-automation`，`navigator.webdriver` 不置位）；WebSocket 客户端为手写最小 RFC 6455（仅 ws://127.0.0.1，零新依赖，CI `--locked` 不受影响）。上层经 `driver.rs` 的 `Driver` enum 抽象，page adapter JS 不变；snapshot 由 Accessibility.getFullAXTree 转成与 relay 相同的 outline 文本格式，ref 映射到 backendDOMNodeId。config：`driver: browse|cdp`（默认 browse）+ `cdp:` 段（port/profileDir/exePath/autoLaunch/startMinimized）。把现有 Edge User Data 复制到 profileDir 可免重登。实机验证待做：Edge CDP 连接、upload、snapshot 格式、浏览器拉起。
 

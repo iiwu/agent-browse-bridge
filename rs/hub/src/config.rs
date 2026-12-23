@@ -9,10 +9,6 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
-    /// Page driver: `browse` (default, OpenCode Browse relay + extension in the daily browser) or `cdp`
-    /// (hub talks CDP directly to a dedicated Edge profile started with --remote-debugging-port; see `cdp:`).
-    pub driver: Option<String>,
-    pub cdp: Option<CdpCfg>,
     pub relay: Option<String>,
     pub relay_token: Option<String>,
     pub browse_cli: Option<String>,
@@ -41,57 +37,6 @@ pub struct Config {
     pub dead_config_warnings: Vec<String>,
 }
 
-/// CDP driver settings (only read when `driver: cdp`). The browser is a DEDICATED profile: hub launches
-/// Edge with `--user-data-dir=<profileDir> --remote-debugging-port=<port>` (never the daily profile —
-/// Chromium refuses the debugging port on the default profile anyway) and drives muse/hark tabs in it.
-/// Copy an existing Edge User Data dir to profileDir to carry the login over without re-signing-in.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct CdpCfg {
-    pub port: u16,
-    pub profile_dir: Option<String>,
-    pub exe_path: Option<String>,
-    /// Launch the browser when the debugging port does not answer. Default true; false = connect only
-    /// (the user starts Edge themselves with the same flags).
-    pub auto_launch: bool,
-    /// Start the dedicated window minimized. Default false (visible window, like the Browse tabs).
-    pub start_minimized: bool,
-    /// Multi-profile form: one dedicated browser per entry, routed by the site's `@suffix`
-    /// (`muse@alt` -> profile `alt`; no suffix -> first profile). When present and non-empty it
-    /// wins over the flat fields above, which remain as the legacy single-profile form.
-    pub profiles: Option<Vec<CdpProfileCfg>>,
-    /// Resolved profile name (not a config key in the flat form; set by `cdp_profiles`).
-    #[serde(skip)]
-    pub name: String,
-    /// True for the legacy flat form: its default profile dir stays `edge-cdp-profile` (no name
-    /// suffix) so an existing login is not orphaned by the multi-profile upgrade.
-    #[serde(skip)]
-    pub legacy_default_dir: bool,
-}
-impl Default for CdpCfg {
-    fn default() -> Self {
-        Self { port: 9222, profile_dir: None, exe_path: None, auto_launch: true, start_minimized: false,
-               profiles: None, name: "main".into(), legacy_default_dir: true }
-    }
-}
-
-/// One entry of `cdp.profiles`. Everything but `name` is optional: port defaults to 9222 + index,
-/// profileDir to `%LOCALAPPDATA%\agent-bridge\edge-cdp-profile-<name>`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct CdpProfileCfg {
-    pub name: String,
-    pub port: Option<u16>,
-    pub profile_dir: Option<String>,
-    pub exe_path: Option<String>,
-    pub auto_launch: Option<bool>,
-    pub start_minimized: Option<bool>,
-}
-impl Default for CdpProfileCfg {
-    fn default() -> Self {
-        Self { name: String::new(), port: None, profile_dir: None, exe_path: None, auto_launch: None, start_minimized: None }
-    }
-}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -165,50 +110,6 @@ impl Config {
     pub fn group(&self) -> &str {
         self.group.as_deref().unwrap_or("agent-bridge")
     }
-    /// True when `driver: cdp`; anything else (unset, `browse`, a typo) keeps the Browse relay path.
-    pub fn use_cdp(&self) -> bool {
-        self.driver.as_deref().map(|d| d.trim().eq_ignore_ascii_case("cdp")).unwrap_or(false)
-    }
-    pub fn cdp(&self) -> CdpCfg {
-        self.cdp.clone().unwrap_or_default()
-    }
-    /// Resolved CDP profiles, in config order. `cdp.profiles` (non-empty) wins; otherwise the flat
-    /// legacy fields become ONE profile named after `defaultBrowser` (else `main`) keeping the old
-    /// default profile dir. Blank/duplicate names in the list are dropped (first wins).
-    pub fn cdp_profiles(&self) -> Vec<CdpCfg> {
-        let flat = self.cdp();
-        if let Some(list) = &flat.profiles {
-            let mut out: Vec<CdpCfg> = Vec::new();
-            for (i, pr) in list.iter().enumerate() {
-                let name = pr.name.trim().to_string();
-                if name.is_empty() || out.iter().any(|c: &CdpCfg| c.name == name) { continue; }
-                out.push(CdpCfg {
-                    port: pr.port.unwrap_or(9222 + i as u16),
-                    profile_dir: pr.profile_dir.clone(),
-                    exe_path: pr.exe_path.clone(),
-                    auto_launch: pr.auto_launch.unwrap_or(true),
-                    start_minimized: pr.start_minimized.unwrap_or(false),
-                    profiles: None,
-                    name,
-                    legacy_default_dir: false,
-                });
-            }
-            if !out.is_empty() { return out; }
-        }
-        let mut one = flat;
-        one.profiles = None;
-        one.name = self.default_browser.as_deref().map(|b| b.trim().strip_suffix("-this-computer").unwrap_or(b.trim()).to_string())
-            .filter(|b| !b.is_empty()).unwrap_or_else(|| "main".into());
-        one.legacy_default_dir = true;
-        vec![one]
-    }
-    /// Which CDP profile drives a site: the `@suffix` names it (`muse@alt`, also `muse@alt-this-computer`
-    /// / `muse@alt-<host>`); no suffix or an unknown suffix -> the first profile.
-    pub fn cdp_profile_index(&self, site: &str, profiles: &[CdpCfg]) -> usize {
-        let Some(suffix) = crate::types::browser_of(site) else { return 0 };
-        let suffix = suffix.strip_suffix("-this-computer").unwrap_or(suffix);
-        profiles.iter().position(|p| p.name == suffix || suffix.starts_with(&format!("{}-", p.name))).unwrap_or(0)
-    }
     pub fn tracker(&self) -> TrackerCfg {
         self.tracker.clone().unwrap_or_default()
     }
@@ -241,6 +142,8 @@ pub fn dead_key_warnings(text: &str) -> Vec<String> {
         ("channels", "飞书 / 钉钉 / Runner / console 渠道未移植"),
         ("notify", "主动通知未移植"),
         ("defaultTask", "IM 新会话默认绑定未移植，仅 /api/status 回显"),
+        ("driver", "CDP 驱动已在 v0.3.65 移除，恒走 Browse relay + 扩展路径"),
+        ("cdp", "CDP 驱动已在 v0.3.65 移除，这一段不再读取"),
     ];
     let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(text) else { return Vec::new() };
     let has = |m: &serde_yaml::Mapping, k: &str| m.contains_key(k);
@@ -296,52 +199,6 @@ mod tests {
         assert_eq!(site_slug("hark"), "hark");
     }
 
-    #[test]
-    fn driver_defaults_to_browse_and_cdp_section_parses() {
-        // Old config without driver/cdp: Browse path, CDP defaults ready if switched on later.
-        let c: Config = serde_yaml::from_str("tabs:\n  muse: muse\n").expect("minimal config parses");
-        assert!(!c.use_cdp());
-        let d = c.cdp();
-        assert_eq!((d.port, d.auto_launch, d.start_minimized), (9222, true, false));
-        assert!(d.profile_dir.is_none() && d.exe_path.is_none());
-        let text = "driver: cdp\ncdp:\n  port: 9333\n  profileDir: D:/edge-cdp-profile\n  exePath: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe\n  autoLaunch: false\n  startMinimized: true\ntabs:\n  muse: muse\n";
-        let c: Config = serde_yaml::from_str(text).expect("cdp config parses");
-        assert!(c.use_cdp());
-        let d = c.cdp();
-        assert_eq!(d.port, 9333);
-        assert_eq!(d.profile_dir.as_deref(), Some("D:/edge-cdp-profile"));
-        assert!(d.exe_path.as_deref().unwrap().ends_with("msedge.exe"));
-        assert!(!d.auto_launch && d.start_minimized);
-        // A typo must not silently switch drivers.
-        let c: Config = serde_yaml::from_str("driver: cdp2\ntabs:\n  muse: muse\n").unwrap();
-        assert!(!c.use_cdp());
-    }
-
-    #[test]
-    fn cdp_profiles_legacy_and_multi() {
-        // Legacy flat form: one profile, name from defaultBrowser, old default dir kept.
-        let c: Config = serde_yaml::from_str("driver: cdp\ndefaultBrowser: edge\ncdp:\n  port: 9333\ntabs:\n  muse: muse\n").unwrap();
-        let ps = c.cdp_profiles();
-        assert_eq!(ps.len(), 1);
-        assert_eq!((ps[0].name.as_str(), ps[0].port, ps[0].legacy_default_dir), ("edge", 9333, true));
-        // No defaultBrowser -> "main".
-        let c: Config = serde_yaml::from_str("driver: cdp\ntabs:\n  muse: muse\n").unwrap();
-        assert_eq!(c.cdp_profiles()[0].name, "main");
-        // Multi form wins over flat fields; ports default 9222+index; blank/dup names dropped.
-        let text = "driver: cdp\ncdp:\n  port: 9999\n  profiles:\n    - name: main\n    - name: alt\n      profileDir: D:/alt-profile\n      autoLaunch: false\n    - name: alt\n    - name: ''\n    - name: work\n      port: 9400\n      startMinimized: true\ntabs:\n  muse: muse\n  muse@alt: muse\n";
-        let c: Config = serde_yaml::from_str(text).unwrap();
-        let ps = c.cdp_profiles();
-        assert_eq!(ps.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["main", "alt", "work"]);
-        assert_eq!(ps.iter().map(|p| p.port).collect::<Vec<_>>(), [9222, 9223, 9400]);
-        assert_eq!(ps[1].profile_dir.as_deref(), Some("D:/alt-profile"));
-        assert!(!ps[1].auto_launch && ps[2].start_minimized && !ps[0].legacy_default_dir);
-        // Routing: suffix picks the profile, no/unknown suffix -> first.
-        assert_eq!(c.cdp_profile_index("muse@alt", &ps), 1);
-        assert_eq!(c.cdp_profile_index("muse@alt-this-computer", &ps), 1);
-        assert_eq!(c.cdp_profile_index("hark@work", &ps), 2);
-        assert_eq!(c.cdp_profile_index("muse", &ps), 0);
-        assert_eq!(c.cdp_profile_index("muse@nope", &ps), 0);
-    }
 
     #[test]
     fn old_config_with_dead_sections_still_parses_and_warns() {
@@ -350,6 +207,7 @@ mod tests {
         let text =
             "relay: http://127.0.0.1:19988\n\
              tabs:\n  hark: hark\n\
+             driver: cdp\ncdp:\n  port: 9333\n\
              browsers:\n  helium-this-computer:\n    connect: false\n\
              defaultTask:\n  site: hark\n  name: Main chat\n\
              channels:\n  console:\n    enabled: true\n  feishu:\n    enabled: false\n    appId: cli_xxx\n    appSecret: xxx\n\
@@ -360,8 +218,8 @@ mod tests {
         assert_eq!(c.sites(), vec!["hark".to_string()]);
         assert_eq!(c.web.as_ref().and_then(|w| w.port), Some(3220));
         let w = dead_key_warnings(text);
-        assert_eq!(w.len(), 5, "one warning per dead key: {w:?}");
-        for key in ["browsers", "channels", "notify", "defaultTask", "web.enabled"] {
+        assert_eq!(w.len(), 7, "one warning per dead key: {w:?}");
+        for key in ["browsers", "channels", "notify", "defaultTask", "web.enabled", "driver", "cdp"] {
             assert!(w.iter().any(|m| m.contains(key) && m.contains("不生效")), "warning for {key}: {w:?}");
         }
         assert!(!w.iter().any(|m| m.contains("someFutureKey")), "unknown keys stay silent: {w:?}");

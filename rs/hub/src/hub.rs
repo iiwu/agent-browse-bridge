@@ -36,7 +36,7 @@ impl Bus {
     pub fn trace(&self, e: Value) { self.push("trace", e, &self.traces); }
     pub fn inbound(&self, e: Value) { self.push("inbound", e, &self.inbounds); }
     pub fn reply(&self, e: Value) { self.push("reply", e, &self.replies); }
-    /// Lightweight page-change signal from the CDP MutationObserver binding ({site, kind}); not buffered
+    /// Lightweight page-change signal from the page observer of the extension driver ({site, kind}); not buffered
     /// or replayed — a stale "something changed" is worthless, the console re-reads on receipt.
     pub fn page_event(&self, site: &str, kind: &str) {
         let _ = self.tx.send(("page", serde_json::json!({ "ts": Self::now(), "site": site, "kind": kind })));

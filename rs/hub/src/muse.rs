@@ -1,7 +1,7 @@
 //! muse.ai adapter — mirrors src/adapters/muse.ts. Page scripts come from page/muse/*.js and page/_shared/*.js.
 use crate::adapter::{download_via_page, AdapterContext, clean_text, parse_display_time, Base, Caps, SiteAdapter};
 use crate::browse::{ref_of, ref_of_re, tab_hung};
-use crate::driver::wait_composer;
+use crate::browse::wait_composer;
 use crate::types::*;
 use crate::adapter::Probe;
 use anyhow::{bail, Result};
@@ -429,7 +429,7 @@ impl SiteAdapter for MuseAdapter {
         // were ignored 3x — isTrusted=false events, a click point at the row's top edge under a hover layer,
         // or the handler living on an inner button/link can each cause that):
         //   1. synthetic Pointer/Mouse events on the row (fast, usually works on a settled page);
-        //   2. trusted click via browse.click(ref) (CDP input events; ref from a fresh panel_outline);
+        //   2. trusted click via browse.click(ref) (trusted input events through the relay; ref from a fresh panel_outline);
         //   3. navigate the row's /thread/ href if it has one, else synthetic click on its clickable child
         //      at the row centre.
         // Success = the ACTIVE row carries this name (URL may rightly not change if we were already there),
